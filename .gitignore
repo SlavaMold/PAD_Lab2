@@ -9,3 +9,6 @@ data/temp_converted/
 .env.*
 !.env.example
 .aws/
+models/
+data/qdrant/
+data/embeddings/.cache/

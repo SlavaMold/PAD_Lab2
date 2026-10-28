@@ -1,0 +1,13 @@
+# server: отдельный Qdrant через Docker; local: встроенная БД без сервера.
+mode: server
+url: http://127.0.0.1:6333
+api_key_env: QDRANT_API_KEY
+timeout: 15
+collection_prefix: lab1_recipes_bge_m3
+batch_size: 128
+input_dir: data/embeddings/bge_m3
+output_dir: data/vectorstore
+local_path: data/qdrant
+default_method: fixed_size
+default_parameters:
+  chunk_size: 800

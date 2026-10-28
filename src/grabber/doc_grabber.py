@@ -1,21 +1,21 @@
 import re
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from docx import Document as DocxDocument
 
 from .errors import SourceNotFoundError, ParsingError, ConversionError
 from .logger import get_logger
-from .models import RawDocument
+from src.common.paths import project_path
+from .models import GrabResult
+from .persistence import save_recipes
 from .registry import Registry
 
 logger = get_logger()
 
-RAW_DOC_DIR = Path("data/raw/doc")
-RAW_DOC_DIR.mkdir(parents=True, exist_ok=True)
-
-TEMP_CONVERTED_DIR = Path("data/temp_converted")
-TEMP_CONVERTED_DIR.mkdir(parents=True, exist_ok=True)
+TEMP_CONVERTED_DIR = project_path("data/temp_converted")
 
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
@@ -24,27 +24,40 @@ SOFFICE_PATH = shutil.which("soffice") or r"C:\Program Files\LibreOffice\program
 
 # ---------- Конвертация .doc -> .docx ----------
 
-def convert_doc_to_docx(doc_path: str) -> str:
+def convert_doc_to_docx(doc_path: str, output_dir: Path | None = None) -> str:
     if not Path(SOFFICE_PATH).exists() and shutil.which("soffice") is None:
-        raise ConversionError(
-            f"LibreOffice не найден ({SOFFICE_PATH}). Установи LibreOffice или поправь SOFFICE_PATH."
-        )
+        raise ConversionError("LibreOffice не найден")
 
+    output_dir = output_dir or TEMP_CONVERTED_DIR
+    output_dir.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen(
+        [SOFFICE_PATH, f"-env:UserInstallation={(output_dir / 'profile').resolve().as_uri()}",
+         "--headless", "--norestore", "--nofirststartwizard", "--convert-to", "docx",
+         "--outdir", str(output_dir), str(project_path(doc_path))],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     try:
-        result = subprocess.run(
-            [SOFFICE_PATH, "--headless", "--convert-to", "docx",
-             "--outdir", str(TEMP_CONVERTED_DIR), doc_path],
-            capture_output=True, text=True, timeout=60
-        )
+        _, stderr = process.communicate(timeout=60)
     except subprocess.TimeoutExpired:
-        raise ConversionError(f"Таймаут конвертации {doc_path}")
+        # soffice запускает дочерний процесс: убираем всё своё дерево при таймауте.
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        if process.poll() is None:
+            process.kill()
+        process.communicate()
+        raise ConversionError("таймаут конвертации")
 
-    if result.returncode != 0:
-        raise ConversionError(f"Ошибка конвертации {doc_path}: {result.stderr}")
+    if process.returncode != 0:
+        logger.debug("LibreOffice: %s", stderr)
+        raise ConversionError("ошибка конвертации DOC")
 
-    converted_path = TEMP_CONVERTED_DIR / (Path(doc_path).stem + ".docx")
+    converted_path = output_dir / (Path(doc_path).stem + ".docx")
     if not converted_path.exists():
-        raise ConversionError(f"Файл не появился после конвертации: {converted_path}")
+        raise ConversionError("LibreOffice не создал DOCX")
 
     return str(converted_path)
 
@@ -52,7 +65,17 @@ def convert_doc_to_docx(doc_path: str) -> str:
 # ---------- Извлечение текста из текстовых блоков (карточек) ----------
 
 def get_text(element) -> str:
-    return "".join(node.text or "" for node in element.iter(f"{W_NS}t"))
+    parts = []
+    for node in element.iter():
+        if node.tag == f"{W_NS}t":
+            parts.append(node.text or "")
+        elif node.tag in {f"{W_NS}br", f"{W_NS}cr"}:
+            parts.append("\n")
+        elif node.tag == f"{W_NS}tab":
+            parts.append(" ")
+        elif node.tag == f"{W_NS}p" and parts:
+            parts.append("\n")
+    return "\n".join(line.strip() for line in "".join(parts).splitlines()).strip()
 
 
 def significant_words(text: str) -> set:
@@ -68,7 +91,7 @@ def extract_recipe_cards(docx_path: str) -> list[dict]:
     raw_blocks = list(doc.element.iter(f"{W_NS}txbxContent"))
 
     if not raw_blocks:
-        raise ParsingError(f"В файле не найдено текстовых блоков (карточек): {docx_path}")
+        raise ParsingError("текстовые карточки не найдены")
 
     # Дедупликация: AlternateContent даёт по 2 копии каждого блока
     unique_blocks = []
@@ -87,7 +110,7 @@ def extract_recipe_cards(docx_path: str) -> list[dict]:
         block, text = unique_blocks[i]
 
         if text.startswith("Приготовление"):
-            clean = text.replace("Приготовление:", "").replace("Приготовление", "").lstrip(": ").strip()
+            clean = text.removeprefix("Приготовление").lstrip(": \n").strip()
             prep_texts.append({"text": clean, "used": False})
             i += 1
             continue
@@ -96,13 +119,13 @@ def extract_recipe_cards(docx_path: str) -> list[dict]:
         para_texts = [get_text(p) for p in paragraphs]
         para_texts = [p for p in para_texts if p.strip()]
         title = para_texts[0] if para_texts else "Без названия"
-        ingredients = " ".join(para_texts[1:])
+        ingredients = "\n".join(para_texts[1:])
 
         # Быстрый путь: следующий блок сразу - инструкция
         instructions = ""
         if i + 1 < len(unique_blocks) and unique_blocks[i + 1][1].startswith("Приготовление"):
             next_text = unique_blocks[i + 1][1]
-            instructions = next_text.replace("Приготовление:", "").replace("Приготовление", "").lstrip(": ").strip()
+            instructions = next_text.removeprefix("Приготовление").lstrip(": \n").strip()
             prep_texts.append({"text": instructions, "used": True})
             i += 1
 
@@ -128,60 +151,42 @@ def extract_recipe_cards(docx_path: str) -> list[dict]:
         if best_idx is not None and best_score >= 2:
             card["instructions"] = prep_texts[best_idx]["text"]
             prep_texts[best_idx]["used"] = True
-            logger.info(f"Fallback-сопоставление для '{card['title']}' (score={best_score})")
+            card["heuristic_match"] = True
+            logger.debug("Сопоставление по словам: %s (score=%d)", card["title"], best_score)
 
     for card in title_cards:
         if not card["instructions"]:
-            logger.warning(f"Не найдена инструкция для рецепта: {card['title']}")
+            logger.debug("Не найдена инструкция: %s", card["title"])
 
     return title_cards
 
 
 # ---------- Полный цикл для одного .doc файла ----------
 
-def grab_doc_source(file_path: str, registry: Registry) -> list[RawDocument]:
-    path = Path(file_path)
-    if not path.exists():
-        logger.error(f"Файл не найден: {file_path}")
-        return []
+def grab_doc_source(file_path: str, registry: Registry) -> GrabResult:
+    if not project_path(file_path).exists():
+        raise SourceNotFoundError("файл не найден")
+    # Изолированная папка исключает чтение старого результата и коллизии имён.
+    TEMP_CONVERTED_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=TEMP_CONVERTED_DIR) as temporary:
+        docx_path = convert_doc_to_docx(file_path, Path(temporary))
+        cards = extract_recipe_cards(docx_path)
+    return save_recipes(file_path, "doc", recipes_from_cards(cards), registry)
 
-    try:
-        docx_path = convert_doc_to_docx(file_path)
-        recipes = extract_recipe_cards(docx_path)
-    except (ConversionError, ParsingError) as e:
-        logger.error(f"Пропускаю файл {file_path}: {e}")
-        return []
 
-    saved_docs = []
-
-    for recipe in recipes:
-        title = recipe["title"]
-        content = f"{title}\n\n## Состав\n{recipe['ingredients']}\n\n## Приготовление\n{recipe['instructions']}"
-
-        source_id = f"{file_path}::{title}"
-
-        if not registry.is_new_or_changed(source_id=source_id, content=content):
-            logger.info(f"Без изменений, пропускаю: {source_id}")
-            continue
-
-        safe_filename = registry.compute_hash(source_id)[:16] + ".txt"
-        raw_path = RAW_DOC_DIR / safe_filename
-
-        with open(raw_path, "w", encoding="utf-8") as f:
-            f.write(content)
-
-        raw_doc = RawDocument(
-            source_id=source_id,
-            source_type="doc",
-            title=title,
-            content=content,
-            content_hash=registry.compute_hash(content),
-            raw_path=str(raw_path),
-            extra_metadata={"source_file": file_path},
-        )
-
-        registry.update(source_id=source_id, content=content, raw_path=str(raw_path))
-        logger.info(f"Сохранён новый/изменённый рецепт: {title} (из {file_path})")
-        saved_docs.append(raw_doc)
-
-    return saved_docs
+def recipes_from_cards(cards: list[dict]) -> list[dict]:
+    recipes = []
+    for card in cards:
+        flags = []
+        if not card["ingredients"]:
+            flags.append("missing_ingredients")
+        if not card["instructions"]:
+            flags.append("missing_instructions")
+        if card.get("heuristic_match"):
+            flags.append("heuristic_instruction_match")
+        recipes.append({
+            "title": card["title"],
+            "content": f"{card['title']}\n\n## Состав\n{card['ingredients']}\n\n## Приготовление\n{card['instructions']}",
+            "metadata": {"parser_warnings": flags},
+        })
+    return recipes

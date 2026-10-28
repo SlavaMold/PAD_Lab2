@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-10-24T07:53:10.829356+00:00",
+  "settings": {
+    "questions_path": "experiments/retrieval/questions.json",
+    "corpus_path": "data/processed/documents.jsonl",
+    "output_dir": "data/evaluation",
+    "profiles": [
+      {
+        "method": "fixed_size",
+        "parameters": {
+          "chunk_size": 800
+        }
+      },
+      {
+        "method": "overlap",
+        "parameters": {
+          "chunk_size": 800,
+          "chunk_overlap": 150
+        }
+      }
+    ],
+    "ks": [
+      3,
+      5,
+      10,
+      20
+    ],
+    "thresholds": [
+      0.0,
+      0.3,
+      0.5,
+      0.65
+    ],
+    "filter_context_k": 5,
+    "repeats": 5,
+    "warmups": 2,
+    "seed": 42,
+    "exact_search": true,
+    "with_reranker": true
+  },
+  "dataset_sha256": "46fed5cf2f9101ade31cac68b37558d0109a4e5d9da5f48d7c5665bedecf92dc",
+  "collections": [
+    {
+      "profile": {
+        "method": "fixed_size",
+        "parameters": {
+          "chunk_size": 800
+        }
+      },
+      "alias": "lab1_recipes_bge_m3__fixed_size__chars_800",
+      "collection": "lab1_recipes_bge_m3__fixed_size__chars_800__17955feee205df04__7c67ffdb",
+      "metadata": {
+        "owner": "lab1-recipes",
+        "schema_version": 1,
+        "collection_prefix": "lab1_recipes_bge_m3",
+        "signature": "17955feee205df047842139ff91bd9eb46f94e7cd81d78a71182975026e71996",
+        "model": {
+          "encoder_version": 1,
+          "backend": "sentence_transformers",
+          "model_name": "BAAI/bge-m3",
+          "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+          "dimension": 1024,
+          "normalize_embeddings": true,
+          "max_seq_length": 8192,
+          "precision": "float32",
+          "query_prompt": "",
+          "document_prompt": "",
+          "libraries": {
+            "sentence-transformers": "6.0.1",
+            "transformers": "5.17.0",
+            "torch": "2.14.0",
+            "tokenizers": "0.23.2",
+            "numpy": "2.5.3"
+          }
+        },
+        "model_fingerprint": "46250f34b253db456f0f1fb7b6f579550e383e184bce89cb44fd2bff646992a3",
+        "count": 60,
+        "method": "fixed_size",
+        "parameters": {
+          "chunk_size": 800
+        },
+        "generated_at": "2026-10-22T07:38:53.551539+00:00"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "stage": "preparation",
+      "error_type": "EvaluationError"
+    }
+  ],
+  "seconds": 1.6814799999997376,
+  "summary": [],
+  "evaluated_rows": 0
+}

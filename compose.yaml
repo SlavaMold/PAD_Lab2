@@ -1,0 +1,25 @@
+name: lab1
+services:
+  ollama:
+    image: ollama/ollama:0.40.10
+    profiles: [llm]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ./models/ollama:/root/.ollama
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NO_CLOUD: "1"
+    cpus: 4
+    mem_limit: 6g
+    restart: unless-stopped
+  qdrant:
+    image: qdrant/qdrant:v1.19.1
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+volumes:
+  qdrant_storage:

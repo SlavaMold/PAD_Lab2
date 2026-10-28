@@ -1,0 +1,20 @@
+questions_path: experiments/retrieval/questions.json
+corpus_path: data/processed/documents.jsonl
+output_dir: data/evaluation
+profiles:
+  - method: fixed_size
+    parameters: {chunk_size: 800}
+  - method: overlap
+    parameters: {chunk_size: 800, chunk_overlap: 150}
+  - method: paragraphs
+    parameters: {}
+  - method: sections
+    parameters: {}
+ks: [3, 5, 10, 20]
+thresholds: [0.0, 0.3, 0.5, 0.65]
+filter_context_k: 5
+repeats: 5
+warmups: 2
+seed: 42
+exact_search: true
+with_reranker: true

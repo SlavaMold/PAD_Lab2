@@ -23,15 +23,12 @@ def retry_on_failure(max_attempts: int = 3, initial_delay: float = 2.0, backoff:
                     return func(*args, **kwargs)
                 except SourceUnavailableError as e:
                     last_exception = e
-                    logger.warning(
-                        f"Попытка {attempt}/{max_attempts} не удалась для {func.__name__}: {e}"
-                    )
+                    logger.debug("Ошибка попытки %d/%d: %s", attempt, max_attempts, e)
                     if attempt < max_attempts:
-                        logger.info(f"Повтор через {delay:.1f} сек...")
+                        logger.warning("Сеть | повтор %d/%d через %.0f с", attempt + 1, max_attempts, delay)
                         time.sleep(delay)
                         delay *= backoff  # экспоненциально увеличиваем паузу: 2с → 4с → 8с
 
-            logger.error(f"Все {max_attempts} попыток исчерпаны для {func.__name__}")
             raise last_exception
 
         return wrapper

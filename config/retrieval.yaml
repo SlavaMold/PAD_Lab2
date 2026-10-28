@@ -1,0 +1,18 @@
+method: fixed_size
+parameters:
+  chunk_size: 800
+candidate_k: 20
+context_k: 5
+exact_search: true
+rerank: true
+# Стартовое значение; калибруется по dev-вопросам, не является вероятностью.
+similarity_threshold: 0.3
+rerank_threshold: null
+min_content_chars: 40
+deduplicate: true
+max_documents: 4
+max_chunks_per_document: 2
+max_context_chars: 8000
+source_types: []
+document_ids: []
+output_dir: data/retrieval

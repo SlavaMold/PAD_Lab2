@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-10-27T14:42:24.648435+00:00",
+  "settings": {
+    "questions_path": "experiments/retrieval/questions.json",
+    "corpus_path": "data/processed/documents.jsonl",
+    "output_dir": "data/evaluation",
+    "profiles": [
+      {
+        "method": "fixed_size",
+        "parameters": {
+          "chunk_size": 800
+        }
+      },
+      {
+        "method": "overlap",
+        "parameters": {
+          "chunk_size": 800,
+          "chunk_overlap": 150
+        }
+      },
+      {
+        "method": "paragraphs",
+        "parameters": {}
+      },
+      {
+        "method": "sections",
+        "parameters": {}
+      }
+    ],
+    "ks": [
+      3,
+      5,
+      10,
+      20
+    ],
+    "thresholds": [
+      0.0,
+      0.3,
+      0.5,
+      0.65
+    ],
+    "filter_context_k": 5,
+    "repeats": 5,
+    "warmups": 2,
+    "seed": 42,
+    "exact_search": true,
+    "with_reranker": true,
+    "retrieval_filters": {
+      "method": "fixed_size",
+      "parameters": {
+        "chunk_size": 800
+      },
+      "candidate_k": 20,
+      "context_k": 5,
+      "exact_search": true,
+      "rerank": true,
+      "similarity_threshold": 0.3,
+      "rerank_threshold": null,
+      "min_content_chars": 40,
+      "deduplicate": true,
+      "max_documents": 4,
+      "max_chunks_per_document": 2,
+      "max_context_chars": 8000,
+      "source_types": [],
+      "document_ids": [],
+      "output_dir": "data/retrieval"
+    },
+    "reranker_spec": {
+      "model_name": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+      "revision": "1427fd652930e4ba29e8149678df786c240d8825",
+      "max_length": 512,
+      "window_overlap": 48,
+      "activation": "identity",
+      "aggregation": "max_window_logit",
+      "sentence_transformers": "6.0.1"
+    },
+    "reranker_runtime": {
+      "model_name": "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1",
+      "revision": "1427fd652930e4ba29e8149678df786c240d8825",
+      "device": "cpu",
+      "cpu_threads": 4,
+      "batch_size": 8,
+      "max_length": 512,
+      "window_overlap": 48,
+      "model_cache_dir": "models/huggingface",
+      "local_files_only": true
+    },
+    "runtime": {
+      "python": "3.14.0",
+      "platform": "Windows-11-10.0.26200-SP0"
+    }
+  },
+  "dataset_sha256": "42204e596ae725bbd5d3c8d75056d67b40a913a0150d26b56a2f58adf90fa764",
+  "collections": [],
+  "errors": [
+    {
+      "stage": "preparation",
+      "error_type": "EvaluationError"
+    }
+  ],
+  "seconds": 2.059808600000906,
+  "summary": [],
+  "evaluated_rows": 0
+}

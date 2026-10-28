@@ -1,94 +1,84 @@
-from pydoc import doc
+import argparse
 
 import yaml
-from pathlib import Path
-from collections import defaultdict
 
+from src.common.logging import get_logger, log_error, source_label
+from src.common.paths import project_path
 from .registry import Registry
-from .web_grabber import grab_web_source
-from .docx_grabber import grab_docx_source
-from .logger import get_logger
-from .doc_grabber import grab_doc_source
 
-logger = get_logger()
-
-CONFIG_PATH = Path("config/sources.yaml")
-REGISTRY_PATH = Path("registry.json")
-stats = {"new_web": 0, "new_docx": 0, "new_doc": 0, "skipped_unchanged": 0, "skipped_failed": 0, "errors": 0}
+logger = get_logger("grabber")
 
 
-def load_sources(config_path: Path = CONFIG_PATH) -> dict:
-    if not config_path.exists():
-        raise FileNotFoundError(
-            f"Не найден файл конфигурации {config_path}. "
-            f"Создай его по примеру из config/sources.yaml"
-        )
-    with open(config_path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+def load_sources(config_path="config/sources.yaml") -> dict:
+    with project_path(config_path).open(encoding="utf-8-sig") as stream:
+        data = yaml.safe_load(stream) or {}
+    if not isinstance(data, dict):
+        raise ValueError("Конфигурация источников должна быть объектом")
+    for key in ("web_sources", "doc_sources", "docx_sources"):
+        values = data.get(key) or []
+        if not isinstance(values, list) or not all(isinstance(item, str) and item.strip() for item in values):
+            raise ValueError(f"Некорректный список {key}")
+        data[key] = list(dict.fromkeys(values))
+    return data
 
 
-def run():
-    logger.info("=== Запуск Grabber ===")
+def run(config_path="config/sources.yaml", registry_path="registry.json", local_only=False) -> dict:
+    # Ленивые импорты: очистка готового корпуса не требует сетевых парсеров.
+    from .doc_grabber import grab_doc_source
+    from .docx_grabber import grab_docx_source
+    from .web_grabber import grab_web_source
 
-    sources = load_sources()
-    web_sources = sources.get("web_sources", []) or []
-    docx_sources = sources.get("docx_sources", []) or []
-    doc_sources = sources.get("doc_sources", []) or []
-
-    registry = Registry(str(REGISTRY_PATH))
-
-    # defaultdict(int) - новые ключи появляются автоматически со значением 0,
-    # такой баг больше не повторится ни для одного нового счётчика
-    stats = defaultdict(int)
-
-    # --- Веб-источники ---
-    for url in web_sources:
+    sources = load_sources(config_path)
+    registry = Registry(registry_path)
+    jobs = []
+    for key, handler in (("web_sources", grab_web_source), ("doc_sources", grab_doc_source), ("docx_sources", grab_docx_source)):
+        if local_only and key == "web_sources":
+            continue
+        jobs.extend((source, handler) for source in sources[key])
+    stats = dict(sources=len(jobs), loaded=0, changed=0, unchanged=0, removed=0, warnings=0, errors=0)
+    logger.info("Старт | источников: %d%s", len(jobs), " | только локальные" if local_only else "")
+    for source, handler in jobs:
+        label = source_label(source)
         try:
-            doc = grab_web_source(url, registry)
-            if doc is not None:
-                stats["new_web"] += 1
-            elif registry.data.get(url) is not None:
-                stats["skipped_unchanged"] += 1
-            else:
-                stats["skipped_failed"] += 1
-        except Exception as e:
-            logger.error(f"Непредвиденная ошибка при обработке {url}: {e}")
+            result = handler(source, registry)
+            registry.save()
+        except Exception as error:
             stats["errors"] += 1
-
-    # --- Docx-источники ---
-    for file_path in docx_sources:
-        try:
-            docs = grab_docx_source(file_path, registry)
-            stats["new_docx"] += len(docs)
-            if not docs:
-                stats["skipped_unchanged"] += 1
-        except Exception as e:
-            logger.error(f"Непредвиденная ошибка при обработке {file_path}: {e}")
-            stats["errors"] += 1
-
-    # --- Doc-источники ---
-    for file_path in doc_sources:
-        try:
-            docs = grab_doc_source(file_path, registry)
-            stats["new_doc"] += len(docs)
-            if not docs:
-                stats["skipped_unchanged"] += 1
-        except Exception as e:
-            logger.error(f"Непредвиденная ошибка при обработке {file_path}: {e}")
-            stats["errors"] += 1
-
-    registry.save()
-
+            log_error(logger, label, error)
+            # Уже сохранённые документы не теряются при сбое следующего рецепта.
+            # prune_source вызывается только после успешного разбора всего источника.
+            registry.save()
+            continue
+        stats["loaded"] += result.total
+        stats["changed"] += len(result.documents)
+        stats["unchanged"] += result.unchanged
+        stats["removed"] += result.removed
+        stats["warnings"] += result.warnings
+        message = "%s | документов: %d | новых/обновлено: %d | без изменений: %d"
+        if result.removed:
+            message += f" | убрано из реестра: {result.removed}"
+        if result.warnings:
+            message += f" | проверить: {result.warnings}"
+        logger.info(message, label, result.total, len(result.documents), result.unchanged)
     logger.info(
-        f"=== Готово. Новых веб-документов: {stats['new_web']}, "
-        f"новых рецептов из docx: {stats['new_docx']}, "
-        f"новых рецептов из doc: {stats['new_doc']}, "
-        f"пропущено (без изменений): {stats['skipped_unchanged']}, "
-        f"пропущено (ошибка обработки): {stats['skipped_failed']}, "
-        f"ошибок: {stats['errors']} ==="
+        "Готово | загружено: %d | новых/обновлено: %d | без изменений: %d | проверить: %d | ошибок: %d",
+        stats["loaded"], stats["changed"], stats["unchanged"], stats["warnings"], stats["errors"],
     )
-    return dict(stats)
+    return stats
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Сбор рецептов из Web, DOC и DOCX")
+    parser.add_argument("--config", default="config/sources.yaml")
+    parser.add_argument("--registry", default="registry.json")
+    parser.add_argument("--local-only", action="store_true", help="Не скачивать веб-страницы")
+    args = parser.parse_args()
+    try:
+        return int(run(args.config, args.registry, args.local_only)["errors"] > 0)
+    except Exception as error:
+        log_error(logger, "Запуск", error)
+        return 1
 
 
 if __name__ == "__main__":
-    run()
+    raise SystemExit(main())

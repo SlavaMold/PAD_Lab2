@@ -1,0 +1,43 @@
+{
+  "model": {
+    "encoder_version": 1,
+    "backend": "sentence_transformers",
+    "model_name": "BAAI/bge-m3",
+    "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+    "dimension": 1024,
+    "normalize_embeddings": true,
+    "max_seq_length": 8192,
+    "precision": "float32",
+    "query_prompt": "",
+    "document_prompt": "",
+    "libraries": {
+      "sentence-transformers": "6.0.1",
+      "transformers": "5.17.0",
+      "torch": "2.14.0",
+      "tokenizers": "0.23.2",
+      "numpy": "2.5.3"
+    }
+  },
+  "model_fingerprint": "46250f34b253db456f0f1fb7b6f579550e383e184bce89cb44fd2bff646992a3",
+  "input_path": "data/chunked/paragraphs/natural/chunks.jsonl",
+  "input_hash": "08dec319e182aee5f88b8c7a515fca1bc45fbe45d323780d8c74ef189039edc7",
+  "chunking_method": "paragraphs",
+  "chunking_parameters": {},
+  "runtime": {
+    "device": "cpu",
+    "batch_size": 8
+  },
+  "schema_version": 1,
+  "generated_at": "2026-10-24T07:54:27.333553+00:00",
+  "count": 70,
+  "artifacts": {
+    "vectors": {
+      "path": "snapshots/f7e6068515ccd4af3c862198/vectors.npy",
+      "sha256": "f80ef1238aa2f27bc61b51b7dffc32cdc231d46410b78d54b20a6bf96fde22a6"
+    },
+    "chunks": {
+      "path": "snapshots/f7e6068515ccd4af3c862198/chunks.jsonl",
+      "sha256": "bc9a965ea850486f5848eaca2133264cf11e654f0bd80c775d959b70e5afd4aa"
+    }
+  }
+}

@@ -1,0 +1,2 @@
+-r requirements-vectorstore.txt
+# CrossEncoder входит в уже зафиксированный sentence-transformers.

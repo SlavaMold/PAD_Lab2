@@ -1,0 +1,5 @@
+# Размеры — в символах исходного очищенного текста, не в токенах.
+chunk_size: 800
+chunk_overlap: 150
+input_path: data/processed/documents.jsonl
+output_dir: data/chunked

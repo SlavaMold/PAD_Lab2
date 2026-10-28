@@ -1,0 +1,4 @@
+# Длины считаются в символах текста без заголовка рецепта.
+min_content_chars: 50
+deduplicate: true
+output_dir: data/processed

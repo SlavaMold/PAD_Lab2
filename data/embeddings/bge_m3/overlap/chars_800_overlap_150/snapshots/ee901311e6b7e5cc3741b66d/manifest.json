@@ -1,0 +1,46 @@
+{
+  "model": {
+    "encoder_version": 1,
+    "backend": "sentence_transformers",
+    "model_name": "BAAI/bge-m3",
+    "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+    "dimension": 1024,
+    "normalize_embeddings": true,
+    "max_seq_length": 8192,
+    "precision": "float32",
+    "query_prompt": "",
+    "document_prompt": "",
+    "libraries": {
+      "sentence-transformers": "6.0.1",
+      "transformers": "5.17.0",
+      "torch": "2.14.0",
+      "tokenizers": "0.23.2",
+      "numpy": "2.5.3"
+    }
+  },
+  "model_fingerprint": "46250f34b253db456f0f1fb7b6f579550e383e184bce89cb44fd2bff646992a3",
+  "input_path": "data/chunked/overlap/chars_800_overlap_150/chunks.jsonl",
+  "input_hash": "028aa370a36569b4491829209bf0a4addb73d10f933b3c2399643cf633de7850",
+  "chunking_method": "overlap",
+  "chunking_parameters": {
+    "chunk_size": 800,
+    "chunk_overlap": 150
+  },
+  "runtime": {
+    "device": "cpu",
+    "batch_size": 8
+  },
+  "schema_version": 1,
+  "generated_at": "2026-10-21T23:08:09.679682+00:00",
+  "count": 62,
+  "artifacts": {
+    "vectors": {
+      "path": "snapshots/ee901311e6b7e5cc3741b66d/vectors.npy",
+      "sha256": "b8517f2dd2082ca1335f3a85a3077d1a0de882de136eb835a513ade169130f70"
+    },
+    "chunks": {
+      "path": "snapshots/ee901311e6b7e5cc3741b66d/chunks.jsonl",
+      "sha256": "f7d7179c7aef2510452e0fc9d5800042072f9d62b6d807ac9c384514da24686e"
+    }
+  }
+}

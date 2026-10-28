@@ -1,0 +1,2 @@
+# Встроенный Qdrant с сохранением в data/qdrant; сервер Docker не требуется.
+mode: local
