@@ -2,6 +2,7 @@ import math
 from time import perf_counter
 
 from src.common.logging import get_logger
+from src.common.progress import stage
 from src.embeddings.bge_encoder import BGEEncoder, validate_vectors
 from src.embeddings.config import load_config as embedding_config, encoder_spec, fingerprint
 from src.vectorstore.config import load_config as store_config
@@ -63,18 +64,22 @@ class RetrieverSession:
         if type(top_k) is not int or not 1 <= top_k <= 100 or type(exact) is not bool:
             raise RetrievalError("неверные top_k или exact")
         profile = self.profile(method, parameters)
-        values = self.encode_query(query) if vector is None else validate_vectors(
-            [vector], 1, self.embedding_config["dimension"], self.embedding_config["normalize_embeddings"])[0]
+        with stage("embedding", as_type="embedding", model=self.embedding_config["model_name"], input=query) as observation:
+            values = self.encode_query(query) if vector is None else validate_vectors(
+                [vector], 1, self.embedding_config["dimension"], self.embedding_config["normalize_embeddings"])[0]
+            observation.update(metadata={"dimension": len(values)})
         api = models()
         conditions = [api.FieldCondition(key=key, match=api.MatchAny(any=list(items)))
                       for key, items in (("source_type", source_types), ("document_id", document_ids)) if items]
         started = perf_counter()
-        response = self.client.query_points(
-            collection_name=profile["collection"], query=values.tolist(), limit=top_k,
-            with_payload=True, with_vectors=False,
-            search_params=api.SearchParams(exact=exact) if self.config["mode"] == "server" else None,
-            query_filter=api.Filter(must=conditions) if conditions else None,
-        )
+        with stage("vector_search", as_type="retriever", metadata={"top_k": top_k, "method": method}) as observation:
+            response = self.client.query_points(
+                collection_name=profile["collection"], query=values.tolist(), limit=top_k,
+                with_payload=True, with_vectors=False,
+                search_params=api.SearchParams(exact=exact) if self.config["mode"] == "server" else None,
+                query_filter=api.Filter(must=conditions) if conditions else None,
+            )
+            observation.update(metadata={"found": len(response.points)})
         elapsed = perf_counter() - started
         hits = []
         for rank, point in enumerate(response.points, 1):

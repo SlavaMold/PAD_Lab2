@@ -1,2 +1,0 @@
--r requirements-embeddings.txt
-qdrant-client==1.19.1

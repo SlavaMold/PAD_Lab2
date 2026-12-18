@@ -10,6 +10,7 @@ from src.chinking.config import STRATEGIES, effective_parameters
 from src.common.documents import utc_now
 from src.common.logging import get_logger, log_error, source_label
 from src.common.paths import project_path
+from src.common.progress import stage
 from src.common.storage import write_json_atomic, write_text_atomic
 from src.retriever.config import load_config, validate_config
 from src.retriever.filters import filter_candidates, select_context
@@ -23,7 +24,7 @@ def run(query, config_path="config/retrieval.yaml", *, vectorstore_config="confi
         embeddings_config="config/embeddings.yaml", reranking_config="config/reranking.yaml",
         method=None, parameters=None, chunk_size=None, chunk_overlap=None, candidate_k=None, context_k=None,
         no_rerank=False, similarity_threshold=None, source_types=None, document_ids=None,
-        local=None, local_files_only=None, session=None, reranker=None) -> dict:
+        local=None, local_files_only=None, session=None, reranker=None, persist_result=True) -> dict:
     started = perf_counter()
     config = load_config(config_path, candidate_k=candidate_k, context_k=context_k,
                          similarity_threshold=similarity_threshold, source_types=source_types, document_ids=document_ids)
@@ -54,16 +55,22 @@ def run(query, config_path="config/retrieval.yaml", *, vectorstore_config="confi
     else:
         found = retrieve(session)
     logger.info("Qdrant | найдено: %d | %.3f с", len(found["hits"]), found["search_seconds"])
-    filtered, pre_stats = filter_candidates(found["hits"], config)
+    with stage("prefilter") as observation:
+        filtered, pre_stats = filter_candidates(found["hits"], config)
+        observation.update(metadata={"before": len(found["hits"]), "after": len(filtered)})
     reranking_stats, spec = {"seconds": 0.0, "windows": 0, "candidates": 0}, None
     if config["rerank"] and filtered:
         reranker = reranker if reranker is not None else CrossEncoderReranker(
             reranker_config(reranking_config, local_files_only=local_files_only))
-        ranked, reranking_stats = reranker.rerank(query, filtered)
+        with stage("reranking", input=query) as observation:
+            ranked, reranking_stats = reranker.rerank(query, filtered)
+            observation.update(metadata=reranking_stats)
         spec = reranker.spec()
     else:
         ranked = filtered
-    selected, context, post_stats = select_context(ranked, config)
+    with stage("context_filter") as observation:
+        selected, context, post_stats = select_context(ranked, config)
+        observation.update(metadata={"selected": len(selected), "context_chars": len(context)})
     report = {
         "schema_version": 1, "generated_at": utc_now(), "query": query.strip(), "settings": config,
         "alias": found["alias"], "collection": found["collection"], "model_fingerprint": found["model_fingerprint"],
@@ -74,9 +81,10 @@ def run(query, config_path="config/retrieval.yaml", *, vectorstore_config="confi
                   "reranking": reranking_stats, "prefilter": pre_stats, "selection": post_stats,
                   "total_seconds": perf_counter() - started},
     }
-    output = project_path(config["output_dir"])
-    write_text_atomic(output / "context.txt", context)
-    write_json_atomic(output / "retrieval_result.json", report)
+    if persist_result:
+        output = project_path(config["output_dir"])
+        write_text_atomic(output / "context.txt", context)
+        write_json_atomic(output / "retrieval_result.json", report)
     logger.info("Фильтры | до reranker: %d | выбрано: %d | символов: %d", len(filtered), len(selected), len(context))
     for index, hit in enumerate(selected[:3], 1):
         p = hit["payload"]

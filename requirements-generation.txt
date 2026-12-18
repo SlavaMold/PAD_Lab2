@@ -1,3 +1,0 @@
--r requirements-retrieval.txt
-# Ollama работает отдельным процессом/контейнером; Python SDK не требуется.
-# HTTP: requests; токенизатор Qwen: transformers/tokenizers (уже закреплены выше).

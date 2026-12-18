@@ -1,7 +1,5 @@
-# Ollama запускается отдельно: docker compose --profile llm up -d ollama
-base_url: http://127.0.0.1:11434
+base_url: http://ollama:11434
 model: qwen3.5:4b
-# После первой загрузки можно закрепить digest из model_manifest.json.
 expected_digest: null
 timeout_seconds: 600
 num_ctx: 8192
@@ -14,15 +12,12 @@ repeat_penalty: 1.0
 presence_penalty: 0.0
 seed: 42
 think: false
-# Выгружать LLM после ответа, освобождая память для BGE-M3/reranker.
 keep_alive: 0
 tokenizer_model: Qwen/Qwen3.5-4B
 tokenizer_revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
 tokenizer_cache_dir: models/huggingface
 local_files_only: false
-# Запас на различия chat template HF и Ollama и служебную JSON schema.
 token_margin: 512
 output_dir: data/generation
-# Дополнительный проход Qwen + проверка дословных цитат и чисел.
 verify_grounding: true
 verification_num_predict: 1536

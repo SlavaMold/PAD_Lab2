@@ -3,6 +3,7 @@ import time
 import copy
 
 import requests
+from src.common.progress import stage
 
 from .config import GenerationError
 
@@ -102,7 +103,13 @@ class OllamaClient:
         if source_ids is not None:
             schema["properties"]["cited_sources"]["items"]["enum"] = list(source_ids)
             schema["properties"]["cited_sources"]["maxItems"] = len(source_ids)
-        return self._chat(messages, schema, self.config["num_predict"])
+        with stage("generation", as_type="generation", model=self.config["model"], input=messages,
+                   model_parameters={key: self.config[key] for key in ("temperature", "num_ctx", "num_predict", "think")}) as observation:
+            response = self._chat(messages, schema, self.config["num_predict"])
+            message = response.get("message")
+            observation.update(output=message.get("content") if isinstance(message, dict) else None,
+                               usage_details={"input": response.get("prompt_eval_count", 0), "output": response.get("eval_count", 0)})
+            return response
 
     def verify(self, messages, *, source_ids=None):
         from .grounding import VERIFICATION_SCHEMA
@@ -110,7 +117,12 @@ class OllamaClient:
         if source_ids is not None:
             schema["properties"]["evidence"]["items"]["properties"]["source"]["enum"] = list(source_ids)
             schema["properties"]["evidence"]["maxItems"] = max(1, 4 * len(source_ids))
-        return self._chat(messages, schema, self.config["verification_num_predict"])
+        with stage("verification_llm", as_type="generation", model=self.config["model"], input=messages) as observation:
+            response = self._chat(messages, schema, self.config["verification_num_predict"])
+            message = response.get("message")
+            observation.update(output=message.get("content") if isinstance(message, dict) else None,
+                               usage_details={"input": response.get("prompt_eval_count", 0), "output": response.get("eval_count", 0)})
+            return response
 
     def _chat(self, messages, schema, num_predict):
         options = {key: self.config[key] for key in (

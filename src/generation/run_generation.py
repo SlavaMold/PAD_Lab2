@@ -13,6 +13,7 @@ if __package__ in (None, ""):
 from src.common.documents import utc_now
 from src.common.logging import brief_error, get_logger, log_error, source_label
 from src.common.paths import project_path
+from src.common.progress import stage
 from src.common.storage import write_json_atomic, write_text_atomic
 from src.generation.client import OllamaClient
 from src.generation.config import GenerationError, load_config
@@ -54,7 +55,7 @@ def run(query=None, config_path="config/generation.yaml", *, retrieval_result=No
         embeddings_config="config/embeddings.yaml", reranking_config="config/reranking.yaml",
         method=None, chunk_size=None, chunk_overlap=None, candidate_k=None, context_k=None,
         no_rerank=False, local=None, local_files_only=None, client=None, token_counter=None,
-        retrieval_options=None):
+        retrieval_options=None, persist_result=True):
     started = perf_counter()
     config = load_config(config_path, local_files_only=local_files_only)
     run_id = utc_now().replace(":", "").replace("-", "").replace("+0000", "Z") + "_" + uuid4().hex[:8]
@@ -82,6 +83,8 @@ def run(query=None, config_path="config/generation.yaml", *, retrieval_result=No
                             "reranking_config": reranking_config, "method": method, "chunk_size": chunk_size,
                             "chunk_overlap": chunk_overlap, "candidate_k": candidate_k, "context_k": context_k,
                             "no_rerank": no_rerank, "local": local, "local_files_only": local_files_only})
+            if not persist_result:
+                options["persist_result"] = False
             retrieval_result = retrieve(query, retrieval_config, **options)
         validate_retrieval(retrieval_result, query)
         report["retrieval"] = copy.deepcopy(retrieval_result)
@@ -98,14 +101,18 @@ def run(query=None, config_path="config/generation.yaml", *, retrieval_result=No
                 generate(report, retrieval_result, config, client, token_counter)
         report["stats"]["total_seconds"] = perf_counter() - started
         report["output_path"] = str(output)
-        save_report(output, report)
+        if persist_result:
+            save_report(output, report)
+        else:
+            report.pop("output_path", None)
         logger.info("Готово | %s | источников: %d | %.1f с | ошибок: 0",
                     report["status"], len(report["cited_sources"]), report["stats"]["total_seconds"])
         return report
     except Exception as error:
         report.update(status="error", errors=1, answer=None, error=brief_error(error))
         report["stats"]["total_seconds"] = perf_counter() - started
-        save_report(output, report)
+        if persist_result:
+            save_report(output, report)
         raise
 
 
@@ -113,7 +120,10 @@ def generate(report, retrieval, config, client, counter):
     # Проверяем сервер до скачивания токенизатора: нет скрытой загрузки весов по запросу.
     report["model"] = client.model_info()
     counter = counter if counter is not None else QwenTokenCounter(config)
-    prompt = build_prompt(retrieval, config, counter)
+    with stage("prompt") as observation:
+        prompt = build_prompt(retrieval, config, counter)
+        observation.update(metadata={"sources": len(prompt["sources"]), "tokens": prompt["prompt_tokens_estimate"],
+                                     "cleaned_sections": len(prompt["nutrition_filtered_chunk_ids"])})
     report["prompt"] = prompt
     report["sources"] = prompt["sources"]
     logger.info("Контекст | фрагментов: %d | не вошло: %d | очищено разделов: %d | токенов HF: %d | бюджет: %d",
@@ -142,8 +152,11 @@ def generate(report, retrieval, config, client, counter):
     logger.info("Qwen | вход: %s | выход: %s токенов | %.1f с",
                 response.get("prompt_eval_count", "—"), response.get("eval_count", "—"), generation_seconds)
     report["grounding"] = {}
-    data, grounding = check_grounding(report["query"], data, prompt["sources"], config, client, counter,
-                                     audit=report["grounding"])
+    with stage("grounding", as_type="guardrail") as observation:
+        data, grounding = check_grounding(report["query"], data, prompt["sources"], config, client, counter,
+                                         audit=report["grounding"])
+        observation.update(metadata={"status": grounding["status"], "reason": grounding["reason"],
+                                     "evidence_count": len(grounding.get("evidence", []))})
     report["grounding"] = grounding
     if data["insufficient_context"]:
         report["refusal_reason"] = grounding["reason"]

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Кулинарный помощник · RAG</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand"><span class="brand-icon" aria-hidden="true">✳</span><span>Кулинарный помощник<small>Рецепты из вашей базы</small></span></a>
+    <div class="header-actions"><span id="status" class="badge">Подготовка…</span><button id="clear" class="quiet" type="button">Очистить чат</button></div>
+  </header>
+  <main>
+    <section id="setup" class="setup" aria-live="polite"><strong id="setup-title">Готовим всё для вашего вопроса</strong><p id="setup-message">Проверяем базу и загружаем модели. Первый запуск может занять несколько минут.</p><details><summary>Инициализация</summary><ol id="setup-steps"></ol></details></section>
+    <section id="welcome" class="welcome">
+      <span class="eyebrow">ВАША КОЛЛЕКЦИЯ РЕЦЕПТОВ</span>
+      <h1>Что приготовим<br><em>сегодня?</em></h1>
+      <p>Спросите о блюде, ингредиентах или способе приготовления.<br>Ответ получит ссылки на рецепты, которые его подтверждают.</p>
+      <div class="suggestions"><button type="button" data-question="Как приготовить морковь?">Как приготовить морковь? <span>↗</span></button><button type="button" data-question="Как приготовить куриные биточки?">Куриные биточки <span>↗</span></button><button type="button" data-question="Как приготовить лимонный пирог?">Что-нибудь к чаю <span>↗</span></button></div>
+    </section>
+    <section id="messages" class="messages" aria-label="Текущий разговор" aria-live="polite"></section>
+    <section id="progress" class="progress" hidden><div class="progress-heading"><span class="pulse"></span><strong>Ищем подтверждённый ответ</strong><span id="elapsed"></span></div><ol id="stages"></ol><p>Ответ появится после проверки. На CPU генерация и проверка могут занять несколько минут.</p></section>
+  </main>
+  <footer>
+    <form id="form" class="composer"><label class="sr-only" for="query">Ваш вопрос по кулинарии</label><textarea id="query" rows="1" maxlength="1000" placeholder="Например: как приготовить морковь?" disabled></textarea><button id="send" type="submit" aria-label="Отправить вопрос" disabled>↑</button></form>
+    <div class="footer-note"><span>История — только в этой вкладке. Обновление или закрытие её очистит.</span><span id="tracing">Langfuse: проверка…</span></div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </footer>
+</body>
+</html>

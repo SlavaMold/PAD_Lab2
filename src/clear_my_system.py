@@ -1,275 +1,151 @@
-"""Полный сброс результатов системы с сохранением data/input_docs, кода и настроек."""
+"""Reset ONLY cooking-lab2 runtime; preserve input documents, secrets, source and models."""
 import argparse
 import json
-import logging
-import os
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-# Запуск модулем, из IDE и командой python clear_my_system.py из src/.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.common.logging import get_logger, log_error
-from src.common.paths import PROJECT_ROOT
-from src.common.storage import write_json_atomic
 
+ROOT = Path(__file__).resolve().parents[1]
+PROJECT = "cooking-lab2"
 logger = get_logger("purge")
 
 
-@dataclass(frozen=True)
-class ResetStep:
-    """План без изменений на диске; reset нужен для реестров и будущих БД.
-
-    Фабрика обработчика только проверяет состояние и возвращает план.
-    reset вызывается после общей проверки, только без --dry-run, и должен
-    выбрасывать исключение при ошибке. Соединения с БД закрываются в нём же.
-    """
-
-    label: str
-    files: tuple[Path, ...] = ()
-    directories: tuple[Path, ...] = ()
-    records: int = 0
-    reset: Callable[[], None] | None = None
-
-
-def is_link(path: Path) -> bool:
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
-
-
-def checked_path(path: Path, root: Path, *, allow_symlink: bool = False) -> Path:
-    """Проверяет границы проекта и input_docs, не переходя по ссылкам.
-
-    Файловую/каталожную symlink можно удалить только через unlink самой ссылки.
-    Junction и ссылки в родительских каталогах всегда запрещены.
-    """
-    root = root.resolve()
-    path = Path(os.path.abspath(path))
-    protected = root / "data/input_docs"
-    if path == root or not path.is_relative_to(root):
-        raise ValueError("Путь очистки выходит за пределы проекта")
-    if path.is_relative_to(protected):
-        raise ValueError("Очистка input_docs запрещена")
-    for parent in path.parents:
-        if parent == root:
+def checked_path(path, root):
+    """Compatibility contract for the Langfuse ledger; never follow external links."""
+    path, root = Path(path).absolute(), Path(root).resolve()
+    if path == root or not path.is_relative_to(root) or path.is_relative_to(root / "data/input_docs"):
+        raise ValueError("Путь вне результатов lab2")
+    for candidate in (path, *path.parents):
+        if candidate == root:
             break
-        if is_link(parent):
-            raise ValueError("Переход по ссылке или junction запрещён")
-    if getattr(path, "is_junction", lambda: False)():
-        raise ValueError("Очистка junction запрещена")
-    if path.is_symlink():
-        if not allow_symlink:
-            raise ValueError("Ссылка вместо каталога или реестра запрещена")
-    elif not path.resolve().is_relative_to(root):
-        raise ValueError("Путь очистки выходит за пределы проекта")
+        if candidate.is_symlink() or getattr(candidate, "is_junction", lambda: False)():
+            raise ValueError("Ссылки в пути очистки запрещены")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError("Путь вне lab2")
     return path
 
 
-def prepare_directory(root: Path, name: str) -> ResetStep:
-    """Планирует удаление содержимого; сам каталог и input_docs остаются."""
-    base = checked_path(root / name, root)
-    files, directories = [], []
+@dataclass
+class ResetStep:
+    label: str
+    reset: Callable[[], None]
+    records: int = 0
 
-    def collect(directory: Path) -> None:
-        checked_path(directory, root)
-        for child in sorted(directory.iterdir()):
-            if child == root / "data/input_docs":
+
+def docker(*args):
+    result = subprocess.run(["docker", *args], cwd=ROOT, capture_output=True, text=True, check=True)
+    return result.stdout.strip()
+
+
+def prepare_compose(root):
+    # Read-only inspection. Never remove resources belonging to lab1/another project.
+    containers = docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}").split()
+    volumes = docker("volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}").split()
+    for identifier in containers:
+        labels = json.loads(docker("inspect", identifier))[0]["Config"].get("Labels", {})
+        if labels.get("com.docker.compose.project") != PROJECT:
+            raise ValueError("Чужой Docker-проект")
+
+    def reset():
+        docker("compose", "-p", PROJECT, "-f", str(root / "compose.yaml"), "-f", str(root / "compose.rag.yaml"),
+               "down", "--volumes", "--remove-orphans")
+
+    return ResetStep("Контейнеры, БД, очереди и индекс lab2", reset, len(containers) + len(volumes))
+
+
+def prepare_langfuse(root):
+    ledger = root / "data/observability/traces.json"
+    if not ledger.exists():
+        return ResetStep("Langfuse", lambda: None)
+    # Factory performs read-only validation; reset sends DELETE only for recorded IDs.
+    from src.observability.cleanup import prepare_reset
+
+    def step_type(label, records=0, reset=None):
+        return ResetStep(label, reset or (lambda: None), records)
+    return prepare_reset(root, step_type)
+
+
+def prepare_data(root):
+    base = root / "data"
+    paths = []
+    protected = base / "input_docs"
+
+    def collect(folder):
+        if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+            raise ValueError("Ссылки в data запрещены")
+        for path in folder.iterdir():
+            if path == protected:
                 continue
-            checked_path(child, root, allow_symlink=True)
-            if child.is_symlink():
-                files.append(child)  # Включая dangling links; никогда не читаем цель.
-            elif child.is_dir():
-                collect(child)
-                directories.append(child)
-            else:
-                files.append(child)
+            resolved = path.resolve()
+            if not resolved.is_relative_to(base.resolve()) or path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                raise ValueError("Путь очистки выходит за data")
+            if path.is_dir():
+                collect(path)
+            paths.append(path)
 
     if base.exists():
-        if not base.is_dir():
-            raise ValueError("Вместо каталога результатов найден файл")
         collect(base)
-    return ResetStep(name, tuple(files), tuple(directories))
+
+    def reset():
+        for path in paths:
+            if path.exists():
+                if not path.resolve().is_relative_to(base.resolve()):
+                    raise ValueError("Путь изменился после планирования")
+                path.rmdir() if path.is_dir() else path.unlink()
+    return ResetStep("Локальные результаты data (кроме input_docs)", reset, len(paths))
 
 
-def prepare_logs(root: Path) -> ResetStep:
-    return prepare_directory(root, "logs")
+def prepare_kubernetes(root):
+    """The lab3 factory only reads its isolated kubeconfig and owned namespace."""
+    lab3 = root.parent / "lab3"
+    if not (lab3 / ".local/kubeconfig").exists():
+        return ResetStep("Kubernetes lab3", lambda: None)
+    import importlib.util
+    sys.path.insert(0, str(lab3))
+    path = lab3 / "tools/reset_system.py"
+    spec = importlib.util.spec_from_file_location("lab3_reset", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    steps = [factory() for factory in module.RESET_HANDLERS]
+
+    def reset():
+        for step in steps:
+            step.reset()
+    return ResetStep("Kubernetes lab3 и его результаты", reset, sum(s.records for s in steps))
 
 
-def prepare_data(root: Path) -> ResetStep:
-    # Новые этапы с результатами внутри data/ автоматически попадают в сброс.
-    # В том числе retrieval/, evaluation/grounding/ и generation/ (ответы, проверка, цитаты).
-    # Эталонная разметка experiments/retrieval/questions.json — исходник и сохраняется.
-    return prepare_directory(root, "data")
+RESET_HANDLERS = (prepare_langfuse, prepare_kubernetes, prepare_compose, prepare_data)
 
 
-def prepare_models(root: Path) -> ResetStep:
-    return prepare_directory(root, "models")
-
-
-def prepare_ollama(root: Path) -> ResetStep:
-    if not (root / "models/ollama").exists():
-        return ResetStep("Ollama")
-    from src.generation.cleanup import prepare_reset
-    return prepare_reset(root, ResetStep)
-
-
-def prepare_qdrant(root: Path) -> ResetStep:
-    # Без config/qdrant.yaml (например, в старом проекте) сервер не нужен.
-    if not (root / "config/qdrant.yaml").exists():
-        return ResetStep("Qdrant")
-    from src.vectorstore.cleanup import prepare_reset
-
-    return prepare_reset(root, ResetStep)
-
-
-def prepare_registry(root: Path) -> ResetStep:
-    path = checked_path(root / "registry.json", root)
-    entries = 0
-    if path.exists():
-        if not path.is_file():
-            raise ValueError("Вместо реестра найден каталог")
-        try:
-            registry = json.loads(path.read_text(encoding="utf-8-sig"))
-            entries = len(registry) if isinstance(registry, dict) else 0
-        except (ValueError, UnicodeError):
-            logger.warning("Реестр повреждён | будет сброшен")
-
-    def reset() -> None:
-        write_json_atomic(checked_path(path, root), {})
-
-    return ResetStep("registry.json", records=entries, reset=reset)
-
-
-# Новые каталоги вне data/ и хранилища БД подключаются фабрикой ResetStep здесь.
-# Все фабрики выполняются до первого удаления; в --dry-run reset не вызывается.
-RESET_HANDLERS: tuple[Callable[[Path], ResetStep], ...] = (
-    prepare_qdrant,
-    prepare_ollama,
-    prepare_logs,
-    prepare_data,
-    prepare_models,
-    prepare_registry,
-)
-
-
-def clear_file(path: Path, root: Path) -> bool:
-    """Удаляет файл; открытый лог очищает через его handler (нужно для Windows).
-
-    Возвращает True, если файл остаётся открытым логом текущего процесса.
-    Старые записи удаляются, новые сообщения сброса продолжают записываться.
-    """
-    path = checked_path(path, root, allow_symlink=True)
-    handlers = [
-        handler for handler in logging.getLogger("rag").handlers
-        if isinstance(handler, logging.FileHandler)
-        and Path(os.path.abspath(handler.baseFilename)) == path
-    ]
-    if handlers and not path.is_symlink():
-        for handler in handlers:
-            handler.acquire()
-            try:
-                handler.flush()
-                if handler.stream is None:
-                    raise OSError("Поток журнала закрыт")
-                handler.stream.seek(0)
-                handler.stream.truncate(0)
-            finally:
-                handler.release()
-        return True
-    path.unlink()
-    return False
-
-
-def run(dry_run: bool = False, root: Path = PROJECT_ROOT, *, vectorstore_config=None) -> dict:
-    root = root.resolve()
-    checked_path(root / "data", root)
-    sources = root / "data/input_docs"
-    if is_link(sources) or (sources.exists() and not sources.is_dir()):
-        # Иначе input_docs может указывать на каталог, который мы собираемся удалить.
-        raise ValueError("input_docs должен быть обычным каталогом")
-
-    # Ошибка любой фабрики отменяет сброс до начала изменений.
-    steps = []
-    for prepare in RESET_HANDLERS:
-        if prepare is prepare_qdrant and vectorstore_config is not None:
-            from src.vectorstore.cleanup import prepare_reset
-            steps.append(prepare_reset(root, ResetStep, vectorstore_config))
-        else:
-            steps.append(prepare(root))
-    stats = {"files": 0, "records": 0, "errors": 0}
-    logger.info("Предпросмотр сброса" if dry_run else "Старт полного сброса")
+def run(dry_run=False, root=ROOT):
+    root = Path(root).resolve()
+    if root != ROOT:
+        raise ValueError("Сброс разрешён только в корне lab2")
+    steps = [factory(root) for factory in RESET_HANDLERS]
     for step in steps:
-        cleared, errors, records = 0, 0, 0
-        retained = set()
-
-        def report_error(error: Exception) -> None:
-            nonlocal errors
-            errors += 1
-            if errors == 1:
-                log_error(logger, step.label, error)
-            else:
-                logger.debug("Ошибка сброса: %s", step.label, exc_info=True)
-
-        for path in step.files:
-            try:
-                if not dry_run and clear_file(path, root):
-                    retained.add(path)
-                cleared += 1
-            except (OSError, ValueError) as error:
-                report_error(error)
-        for path in step.directories:
-            if any(file.is_relative_to(path) for file in retained):
-                continue
-            try:
-                if not dry_run:
-                    checked_path(path, root).rmdir()
-            except (OSError, ValueError) as error:
-                report_error(error)
-        if step.reset is not None:
-            try:
-                if not dry_run:
-                    step.reset()
-                records = step.records
-            except Exception as error:
-                report_error(error)
-        stats["files"] += cleared
-        stats["records"] += records
-        stats["errors"] += errors
-        logger.info(
-            "%s | %s файлов: %d | записей: %d | ошибок: %d",
-            step.label, "к очистке" if dry_run else "очищено", cleared, records, errors,
-        )
-        # Если БД не сбросилась, оставляем локальные результаты для повторной попытки.
-        if errors and step.label in {"Qdrant", "Ollama"}:
-            logger.error("Сброс остановлен | локальные данные сохранены")
-            break
-    logger.info(
-        "%s | файлов: %d | записей: %d | ошибок: %d",
-        "Предпросмотр" if dry_run else "Готово", stats["files"], stats["records"], stats["errors"],
-    )
-    return stats
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="Показать объём сброса без удаления данных")
-    parser.add_argument("--vectorstore-config", help="Конфигурация Qdrant для сброса")
-    args = parser.parse_args()
-    try:
-        return int(run(dry_run=args.dry_run, vectorstore_config=args.vectorstore_config)["errors"] > 0)
-    except Exception as error:
-        label = "Сброс системы"
-        if getattr(error, "filename", None):
-            path = Path(error.filename)
-            try:
-                label = path.relative_to(PROJECT_ROOT).as_posix()
-            except ValueError:
-                label = path.name
-        log_error(logger, label, error)
-        return 1
+        logger.info("%s | объектов: %d%s", step.label, step.records, " | просмотр" if dry_run else "")
+    if not dry_run:
+        # No service may recreate a trace while remote/local traces are being cleared.
+        docker("compose", "-p", PROJECT, "-f", str(root / "compose.yaml"), "-f", str(root / "compose.rag.yaml"), "stop")
+        for step in steps:
+            step.reset()
+    logger.info("Готово | режим: %s | ошибок: 0", "просмотр" if dry_run else "сброс")
+    return {"errors": 0, "steps": len(steps), "dry_run": dry_run}
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description="Сброс lab2; input_docs, модели и настройки сохраняются")
+    parser.add_argument("--dry-run", action="store_true")
+    try:
+        raise SystemExit(int(run(**vars(parser.parse_args()))["errors"] > 0))
+    except Exception as error:
+        log_error(logger, "Сброс", error)
+        raise SystemExit(1)

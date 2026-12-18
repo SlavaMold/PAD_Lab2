@@ -1,25 +1,387 @@
-name: lab1
+name: cooking-lab2
 services:
-  ollama:
-    image: ollama/ollama:0.40.10
-    profiles: [llm]
-    ports:
-      - "127.0.0.1:11434:11434"
-    volumes:
-      - ./models/ollama:/root/.ollama
+  postgres:
+    image: postgres:17-alpine
     environment:
-      OLLAMA_NUM_PARALLEL: "1"
-      OLLAMA_MAX_LOADED_MODELS: "1"
-      OLLAMA_NO_CLOUD: "1"
-    cpus: 4
-    mem_limit: 6g
-    restart: unless-stopped
-  qdrant:
-    image: qdrant/qdrant:v1.19.1
-    ports:
-      - "127.0.0.1:6333:6333"
+      POSTGRES_USER: cooking
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run tools/init_env.py}
+      POSTGRES_DB: postgres
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD}
+      RECIPES_DB_PASSWORD: ${RECIPES_DB_PASSWORD}
+      COLLECTIONS_DB_PASSWORD: ${COLLECTIONS_DB_PASSWORD}
+      PLANNING_DB_PASSWORD: ${PLANNING_DB_PASSWORD}
+      SHOPPING_DB_PASSWORD: ${SHOPPING_DB_PASSWORD}
+      ASSISTANT_DB_PASSWORD: ${ASSISTANT_DB_PASSWORD}
     volumes:
-      - qdrant_storage:/qdrant/storage
+    - postgres_data:/var/lib/postgresql/data
+    - ./infrastructure/postgres-init.sh:/docker-entrypoint-initdb.d/01-databases.sh:ro
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U cooking -d postgres
+      interval: 5s
+      timeout: 3s
+      retries: 20
     restart: unless-stopped
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: cooking
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Run tools/init_env.py}
+    ports:
+    - 127.0.0.1:15673:15672
+    volumes:
+    - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test:
+      - CMD
+      - rabbitmq-diagnostics
+      - -q
+      - ping
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+  identity:
+    image: cooking-identity:lab3
+    build:
+      context: .
+      dockerfile: services/identity/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: identity
+      DATABASE_URL: postgresql+psycopg://identity:${IDENTITY_DB_PASSWORD}@postgres/identity
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD}
+      LOG_DIR: /app/logs
+      BOOTSTRAP_ON_START: 'true'
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  recipes:
+    image: cooking-recipes:lab3
+    build:
+      context: .
+      dockerfile: services/recipes/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    - ./data/input_docs:/app/data/input_docs:ro
+    - recipes_work:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: recipes
+      DATABASE_URL: postgresql+psycopg://recipes:${RECIPES_DB_PASSWORD}@postgres/recipes
+      LOG_DIR: /app/logs
+      AUTO_IMPORT_SEED: 'true'
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 1g
+    cpus: 1
+  collections:
+    image: cooking-collections:lab3
+    build:
+      context: .
+      dockerfile: services/collections/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: collections
+      DATABASE_URL: postgresql+psycopg://collections:${COLLECTIONS_DB_PASSWORD}@postgres/collections
+      LOG_DIR: /app/logs
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  planning:
+    image: cooking-planning:lab3
+    build:
+      context: .
+      dockerfile: services/planning/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: planning
+      DATABASE_URL: postgresql+psycopg://planning:${PLANNING_DB_PASSWORD}@postgres/planning
+      LOG_DIR: /app/logs
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  shopping:
+    image: cooking-shopping:lab3
+    build:
+      context: .
+      dockerfile: services/shopping/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: shopping
+      DATABASE_URL: postgresql+psycopg://shopping:${SHOPPING_DB_PASSWORD}@postgres/shopping
+      LOG_DIR: /app/logs
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  assistant:
+    image: cooking-assistant:lab3
+    build:
+      context: .
+      dockerfile: services/assistant/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Run tools/init_env.py}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?Run tools/init_env.py}
+      RABBITMQ_URL: amqp://cooking:${RABBITMQ_PASSWORD:?Run tools/init_env.py}@rabbitmq:5672/
+      RECIPES_URL: http://recipes:8000
+      SERVICE_NAME: assistant
+      DATABASE_URL: postgresql+psycopg://assistant:${ASSISTANT_DB_PASSWORD}@postgres/assistant
+      ASSISTANT_MODE: disabled
+      LOG_DIR: /app/logs
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  gateway:
+    image: cooking-gateway:lab3
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    restart: unless-stopped
+    volumes:
+    - ./logs:/app/logs
+    depends_on:
+      identity:
+        condition: service_started
+      recipes:
+        condition: service_started
+      collections:
+        condition: service_started
+      planning:
+        condition: service_started
+      shopping:
+        condition: service_started
+      assistant:
+        condition: service_started
+      permissions:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+      - CMD
+      - python
+      - -c
+      - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',
+        timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      SERVICE_NAME: gateway
+      IDENTITY_URL: http://identity:8000
+      RECIPES_URL: http://recipes:8000
+      COLLECTIONS_URL: http://collections:8000
+      PLANNING_URL: http://planning:8000
+      SHOPPING_URL: http://shopping:8000
+      ASSISTANT_URL: http://assistant:8000
+      LOG_DIR: /app/logs
+    ports:
+    - 127.0.0.1:${GATEWAY_PORT:-8088}:8000
+    user: 10001:10001
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    cap_drop:
+    - ALL
+    tmpfs:
+    - /tmp:uid=10001,gid=10001
+    - /home/app:uid=10001,gid=10001
+    mem_limit: 512m
+    cpus: 1
+  permissions:
+    image: busybox:1.37.0
+    user: 0:0
+    restart: 'no'
+    command:
+    - sh
+    - -c
+    - chown -R 10001:10001 /work/recipes /work/assistant /work/logs
+    volumes:
+    - recipes_work:/work/recipes
+    - assistant_work:/work/assistant
+    - ./logs:/work/logs
 volumes:
-  qdrant_storage:
+  postgres_data: null
+  rabbitmq_data: null
+  recipes_work: null
+  assistant_work: null

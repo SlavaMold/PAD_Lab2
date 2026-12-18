@@ -1,0 +1,16 @@
+# Веб-чат использует уже подготовленную базу; исходники повторно не собираются.
+port: 7860
+method: overlap
+chunk_size: 800
+chunk_overlap: 150
+start_services: true
+local_files_only: true
+session_ttl_seconds: 180
+max_sessions: 8
+max_pending_requests: 4
+max_query_chars: 1000
+retrieval_config: config/retrieval.yaml
+vectorstore_config: config/qdrant.yaml
+embeddings_config: config/embeddings.yaml
+reranking_config: config/reranking.yaml
+generation_config: config/generation.yaml
