@@ -1,786 +1,172 @@
-# RAG по кулинарным рецептам
+# Лабораторная №2 — Кулинарная мастерская
 
-Реализован pipeline этапов 4–13 ТЗ: сбор документов, preprocessing, четыре стратегии chunking, BGE-M3, Qdrant, retriever, мультиязычный reranker, фильтрация и ответ Qwen3.5-4B с проверкой опоры на источники. Есть набор из 35 вопросов и сравнение параметров retrieval. Исследовательская часть и оценка качества всей генерации пока закрыты частично.
+Кулинарное приложение из **шести backend-микросервисов**: пользователи, рецепты, подборки, план питания, покупки и RAG-помощник. Gateway и UI, PostgreSQL, RabbitMQ, Qdrant и Ollama считаются инфраструктурой и не входят в эти шесть.
 
-**Чтобы задать вопрос:** [краткая памятка и команды](#quick-start). **Что ещё требуется по ТЗ:** [аудит пунктов 1–18](#requirements-audit).
+ТЗ: `Word_Raports/Tasks.docx`. Отчёт: [docs/REPORT.md](docs/REPORT.md), Word-версия: `docs/LAB2_REPORT.docx`. Подробности API: [docs/API.md](docs/API.md). Старые материалы первой лабораторной сохранены в `legacy_lab1/`; рабочая первая лабораторная остаётся в соседнем `lab1`.
 
-## Установка
+## Быстрый запуск
 
-Команды PowerShell из корня проекта:
-
-```powershell
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements-stage1.txt
-```
-
-Если `venv` уже создан, достаточно второй команды. `requirements.txt` содержит полный снимок окружения, включая библиотеки для будущих этапов; для первого этапа достаточно `requirements-stage1.txt`.
-
-Для исходных `.doc` необходим установленный LibreOffice. Программа ищет `soffice` в PATH, затем `C:\Program Files\LibreOffice\program\soffice.exe`. DOCX и обработка уже собранных документов не требуют запуска LibreOffice. Конвертация использует отдельный временный профиль, не затрагивая пользовательский профиль LibreOffice.
-
-Для этапа embeddings установите дополнительные зависимости (в текущем venv они уже есть):
+Нужны запущенный **Docker Desktop** с Linux-контейнерами и Python для создания `.env`. Команды PowerShell выполняются из `C:\univer\4_kurs\PAD\lab2`.
 
 ```powershell
-.\venv\Scripts\python.exe -m pip install -r requirements-embeddings.txt
+python tools/init_env.py
+docker compose up -d --build
 ```
 
-## Запуск
+Откройте **http://127.0.0.1:8088**. При первом запуске автоматически создаются администратор и каталог из 32 рецептов. Для входа администратора возьмите `BOOTSTRAP_ADMIN_EMAIL` и `BOOTSTRAP_ADMIN_PASSWORD` из `.env`. Обычный аккаунт можно зарегистрировать через страницу. Если база уже существует, аккаунты и пароли сохраняются.
 
-Сбор всех источников, очистка, меню выбора способа разбиения, векторизация выбранных наборов и загрузка в запущенный Qdrant (настройка базы описана ниже):
+Каждому сервису соответствует собственный Dockerfile в `services/<name>/`, Gateway — `gateway/Dockerfile`. Образы запускают backend от UID 10001, корневая файловая система доступна только для чтения. Отдельный контейнер `permissions` подготавливает права рабочих томов и завершается; исходные документы он не изменяет. Ресурсы контейнеров ограничены.
+
+`init_env.py` генерирует случайные секреты и добавляет только отсутствующие настройки. Имеющиеся ключи Langfuse и другие значения `.env` сохраняются. `.env` не входит в Git. После первого запуска пароли БД должны совпадать с теми, с которыми был создан Docker volume; простое редактирование `.env` пароль существующей БД не меняет.
+
+Этот запуск поднимает **все шесть API**, но режим Assistant — `disabled`: каталог, подборки, планы и покупки работают, а помощник сообщает, что нужен полный RAG-запуск. Это позволяет показать микросервисы без загрузки ML-моделей.
+
+Если контейнеры ещё запускаются, дождитесь готовности:
 
 ```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8088/ready
 ```
 
-Можно запускать файл напрямую из папки `src` (в активированном окружении):
+На повторный запуск достаточно `docker compose up -d --no-build`. Остановка без удаления данных: `docker compose down`.
+
+## Полный запуск с RAG
 
 ```powershell
-python run_pipeline.py
+python tools/init_env.py
+docker compose -f compose.yaml -f compose.rag.yaml up -d --build
+docker compose -f compose.yaml -f compose.rag.yaml exec ollama ollama pull qwen3.5:4b
+python tools/import_recipes.py
 ```
 
-Из корня проекта также работает `python src/run_pipeline.py`. Все эти способы используют одни и те же импорты и пути данных.
+Модели BGE-M3, MiniLM и токенизатор Qwen загружаются при первом использовании. Локальный кеш находится в `models/huggingface`, веса Ollama — в `models/ollama`. Существующий кеш от первой лабораторной можно использовать повторно. Первичная сборка/загрузка требует интернета; затем кеш сохраняется.
 
-Обработать существующий корпус без интернета и повторной конвертации:
+После импорта Assistant получает события `RecipeUpdated` и строит собственный индекс Qdrant. В разделе «Помощник» нажмите «Проверить готовность»: дождитесь `Индекс: ready`. Первый вопрос дополнительно загружает модели. На CPU ответ с проверкой может занимать несколько минут. Внутри Assistant работает один ML worker; одновременно выполняется один тяжёлый запрос.
 
-```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline --skip-grabber
-```
+Пример: **«Сколько говядины нужно для белой фасоли с мясом?»** — ожидается ответ по рецепту с количеством 700 г и источником. Если база не содержит ответа, система сообщает о недостатке информации.
 
-Перечитать только локальные DOC/DOCX и затем очистить весь зарегистрированный корпус, включая ранее сохранённые веб-рецепты:
+При переключении с лёгкого запуска на полный данные рецептов и планы сохраняются. После пересоздания индекса или потери очереди администратор может запросить восстановление копии каталога через `POST /api/assistant/reconcile`.
 
-```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline --local-only
-```
+Все последующие команды для полного режима выполняйте с одинаковыми `-f compose.yaml -f compose.rag.yaml`. Один экземпляр приложения не должен одновременно запускаться из двух разных папок.
 
-Отдельные этапы:
+## Пользовательский сценарий
 
-```powershell
-.\venv\Scripts\python.exe -m src.grabber.run_grabber
-.\venv\Scripts\python.exe -m src.preprocessing.run_preprocessing
-```
+1. Войти или зарегистрироваться.
+2. Найти рецепт и открыть его текст.
+3. Добавить рецепт в личную подборку.
+4. Нажать «В меню», выбрать дату и число порций. Во вкладке «План питания» сохранить черновик.
+5. Во вкладке «Покупки» обновить список через несколько секунд. Количества пересчитываются относительно базового числа порций рецепта.
+6. Отметить купленные ингредиенты.
+7. В полном режиме задать вопрос помощнику и раскрыть источники.
 
-Списки источников находятся в `config/sources.yaml`, параметры очистки — в `config/preprocessing.yaml`, настройки разбиения — в `config/chunking.yaml`. Относительные пути конфигураций и данных разрешаются от корня проекта. Дополнительные параметры CLI доступны через `--help`.
+Количество порций у импортированных старых рецептов по умолчанию равно 1 — это **один исходный рецепт**, а не автоматически определённая порция. Администратор может указать фактический выход через API рецепта. Граммы и килограммы не складываются напрямую; неизвестные меры и «по вкусу» сохраняются отдельными строками без выдуманного пересчёта.
 
-## Разбиение на чанки
+## Архитектура и данные
 
-Папка со скриптами называется `src/chinking`, результаты сохраняются в `data/chunked` рядом с `data/raw`. На вход подаётся очищенный `documents.jsonl`, рецепты не смешиваются между собой.
-
-Из папки `src` в активированном окружении можно открыть только меню разбиения, без повторного сбора и preprocessing:
-
-```powershell
-python run_pipeline.py --chunk-only
-```
-
-В меню есть четыре стратегии, пункт «Все четыре способа» и пропуск этапа. Обычный `python run_pipeline.py` показывает такое же меню после preprocessing и передаёт выбранные наборы в embeddings. Для запуска без интерактивного ввода используйте `--chunking-method`; для завершения после очистки — `--skip-chunking`, после chunking — `--skip-embeddings`. Режим `--chunk-only` выполняет только разбиение.
-
-```powershell
-python run_pipeline.py --chunk-only --chunking-method all
-python run_pipeline.py --chunk-only --chunking-method overlap --chunk-size 800 --chunk-overlap 150
-```
-
-Отдельный скрипт из корня проекта:
-
-```powershell
-.\venv\Scripts\python.exe -m src.chinking.run_chunking
-.\venv\Scripts\python.exe -m src.chinking.run_chunking --method all
-.\venv\Scripts\python.exe -m src.chinking.run_chunking --method fixed_size --chunk-size 600
-```
-
-Поддерживается прямой запуск `python src/chinking/run_chunking.py`, а также `python run_chunking.py` из папки `src/chinking`. У отдельного скрипта доступны `--input`, `--output-dir`, `--config`, `--chunk-size` и `--chunk-overlap`.
-
-| Метод | Скрипт | Принцип |
+| Сервис | Собственная БД | Ответственность |
 |---|---|---|
-| `fixed_size` | `fixed_size.py` | Окна по N символов без пересечения; последний чанк короче |
-| `overlap` | `overlap.py` | Окна по N символов с шагом N − overlap |
-| `paragraphs` | `paragraphs.py` | Один абзац на чанк, граница — пустая строка; многострочные списки сохраняются |
-| `sections` | `sections.py` | Границы Markdown-заголовков, сохранение пути вложенных секций |
+| Identity | identity | Регистрация, вход, профиль, роли |
+| Recipes | recipes | Каталог, версии, происхождение, импорт |
+| Collections | collections | Личные подборки и ссылки на рецепты |
+| Planning | planning | Меню, порции, снимки рецептов на момент сохранения |
+| Shopping | shopping | Список покупок и отметки купленного |
+| Assistant | assistant + Qdrant | Копия каталога, индекс, временные задания RAG |
 
-Размеры считаются в символах Python, **не в токенах модели**. Значения по умолчанию: 800 символов и overlap 150. Параметры размеров применяются только к оконным стратегиям. Абзацы и секции не обрезаются по этому лимиту: длинный раздел остаётся одним чанком. Без заголовков стратегия секций сохраняет весь рецепт. Отдельное название перед первым абзацем/секцией прикрепляется к первому блоку. Короткие хвосты не отбрасываются, фильтрацию можно будет исследовать отдельно.
+PostgreSQL запускается одним сервером ради ресурсов ноутбука; базы и роли разделены, пароли различаются, доступ к чужим базам запрещён. Сервисам не передаётся пароль суперпользователя. API других сервисов и события используются вместо прямого чтения чужих таблиц.
 
-Структура результатов сохраняет способы и параметры раздельно:
-
-```text
-data/chunked/
-  fixed_size/chars_800/chunks.jsonl
-  fixed_size/chars_800/report.json
-  overlap/chars_800_overlap_150/chunks.jsonl
-  overlap/chars_800_overlap_150/report.json
-  paragraphs/natural/chunks.jsonl
-  paragraphs/natural/report.json
-  sections/natural/chunks.jsonl
-  sections/natural/report.json
+```mermaid
+flowchart TD
+    UI[Браузер] --> G[Gateway]
+    G --> I[Identity]
+    G --> R[Recipes]
+    G --> C[Collections]
+    G --> P[Planning]
+    G --> S[Shopping]
+    G --> A[Assistant]
+    C -->|REST: проверка рецепта| R
+    P -->|REST: снимок рецепта| R
+    R -->|RecipeUpdated / RecipeDeleted| Q[RabbitMQ]
+    P -->|MealPlanUpdated| Q
+    Q --> S
+    Q --> A
+    A --> V[Qdrant]
+    A --> L[Ollama / Qwen]
+    A --> F[Langfuse]
 ```
 
-Другой размер создаёт отдельную папку, ранее полученные варианты сохраняются. Повторение той же конфигурации обновляет только её результат. При неизменных входных данных `chunks.jsonl` не переписывается. Все четыре метода в одном запуске используют один снимок корпуса; `input_hash` в отчётах позволяет проверить это при последующем сравнении. Повреждённый корпус или неверные параметры не заменяют существующие чанки.
+Изменение каталога обновляет индекс Assistant. Сохранённый план содержит снимок ингредиентов и версии рецепта: редактирование каталога не меняет уже составленные покупки автоматически. Чтобы применить новый рецепт к существующему плану, сохраните план заново.
 
-Каждый чанк содержит:
+## API и диагностика
 
-- стабильный `chunk_id`, `document_id`, порядковый номер и число чанков рецепта;
-- `content`, точные `start_char` / `end_char` и хеш исходного очищенного рецепта;
-- название, путь секции, способ и эффективные параметры разбиения;
-- источники, включая все `sources` объединённых дублей, даты и замечания качества;
-- `embedding_text`: текст чанка с названием рецепта, если название отсутствует в начале.
-
-Лимит размера относится к `content`; контекст названия в `embedding_text` может сделать его длиннее. `chunk_id` учитывает версию алгоритма, метод, параметры, ID и хеш рецепта, позиции фрагмента. Он повторяется при идентичном запуске и меняется при изменении рецепта или конфигурации.
-
-Отчёты содержат количество рецептов/чанков, длины и параметры запуска. Сравнение качества поиска находится в разделе экспериментов ниже.
-
-Демонстрационный запуск на текущих 32 рецептах при 800/150 дал: `fixed_size` — 60 чанков, `overlap` — 62, `paragraphs` — 70, `sections` — 65. Эти числа не определяют лучшую стратегию; полученные наборы готовы к дальнейшему сравнению.
-
-## BGE-M3 embeddings
-
-Модель `BAAI/bge-m3` кодирует поле `embedding_text` в dense-вектор из 1024 чисел `float32`. Документы и вопросы кодируются через один `BGEEncoder`; префиксы для M3 не добавляются. Полученные векторы используются для поиска в Qdrant. Ответ по найденным текстам формирует отдельная Qwen. Спецификация и пример использования BGE: [официальная карточка BGE-M3](https://huggingface.co/BAAI/bge-m3).
-
-Из папки `src` в активированном окружении можно векторизовать готовые наборы без повторного сбора/очистки/разбиения:
+- Ссылки на Swagger: **http://127.0.0.1:8088/api-docs**.
+- Например, Swagger Recipes: **http://127.0.0.1:8088/service-docs/recipes/docs**.
+- `GET /health` — процесс Gateway жив; `GET /ready` — готовность всех API, их БД и соединений RabbitMQ.
+- У каждого сервиса также есть собственные `/health`, `/ready`, `/docs`, `/openapi.json` внутри Docker-сети.
+- Готовность API Assistant не равна готовности ML-индекса. Для неё есть авторизованный `GET /api/assistant/status` с полями `index_status`, `model_status`, `synchronized`.
 
 ```powershell
-python run_pipeline.py --embeddings-only
-python run_pipeline.py --embeddings-only --embedding-method fixed_size
+docker compose logs --tail 30 recipes shopping assistant
 ```
 
-Отдельный модуль из корня проекта:
+Логи в `logs/<service>.log` — JSON-строки с временем, сервисом, уровнем и `request_id`. Один ID передаётся через Gateway, межсервисный REST и события. В консоли строки короче; опрос статуса заданий не создаёт бесконечную ленту INFO. Входные пароли, токены и содержимое вопросов в обычные INFO-логи не выводятся. Подробности исключений записываются на DEBUG.
+
+У Gateway ограничение запросов по IP: 15 обращений к auth и 300 остальных API за минуту. Внутренний ключ сервиса из браузера не пересылается. Авторизация и проверка владельца дополнительно выполняются в самих сервисах.
+
+RabbitMQ Management: **http://127.0.0.1:15673**, пользователь `cooking`, пароль `RABBITMQ_PASSWORD` из `.env`. Очереди `assistant.events`, `shopping.events`; неуспешные события после трёх попыток — в соответствующих `.dead`. Повторную отправку из DLQ можно выполнить в Management в исходную `.events`-очередь, сохранив JSON события.
+
+## Импорт исходников
 
 ```powershell
-.\venv\Scripts\python.exe -m src.embeddings.run_embeddings --method all
-.\venv\Scripts\python.exe -m src.embeddings.run_embeddings --method overlap --batch-size 4
-.\venv\Scripts\python.exe -m src.embeddings.run_embeddings --input data/chunked/sections/natural/chunks.jsonl
+python tools/import_recipes.py --source seed
+python tools/import_recipes.py --source input_docs
+python tools/import_recipes.py --source configured_web
 ```
 
-Работает и прямой запуск `python embeddings/run_embeddings.py` из `src`, либо `python run_embeddings.py` из `src/embeddings`. Без выбора метода отдельный этап обрабатывает все существующие способы и размеры из `data/chunked`. Полный pipeline векторизует только наборы, полученные в текущем запуске chunking.
+`seed` использует сохранённый корпус в `infrastructure/seed/documents.jsonl`. `input_docs` запускает grabber для документов из `data/input_docs`, `configured_web` — источники из `config/sources.yaml` вместе с локальными документами. URL и пути не принимаются от произвольного пользователя: источники задаёт администратор конфигурацией. DOC требует LibreOffice в контейнере Recipes; DOCX разбирается непосредственно Python. Статус и итоговые счётчики доступны через `/imports/{id}`. Повторный импорт неизменённых документов не создаёт новые рецепты и события.
 
-Параметры находятся в `config/embeddings.yaml`:
+## Langfuse и история чата
 
-- `model_name`, `revision`, `dimension`: BGE-M3, фиксированный commit весов, 1024 координаты;
-- `device`: `cpu`, `cuda` или `auto`; по умолчанию CPU, 4 вычислительных потока;
-- `batch_size`: 8 текстов за пакет;
-- `normalize_embeddings`: нормализация к единичной длине;
-- `max_seq_length`: 8192 токена, включая специальные токены;
-- `model_cache_dir`: `models/huggingface`, кеш весов модели;
-- `cache_dir`: `data/embeddings/.cache`, кеш уже вычисленных векторов;
-- `local_files_only`: загрузка модели только из локального кеша.
-
-Веса скачиваются при первом реальном вычислении; они не входят в Git. Последующие вычисления могут использовать скачанные веса. Флаг `--local-files-only` отдельного этапа или `--embedding-local-files-only` pipeline запрещает скачивание. Если весь набор уже сохранён и прошёл проверку, модель не загружается вообще.
-
-Перед encode проверяется число токенов. Длинный текст не обрезается молча: набор завершается с краткой ошибкой и сохраняет прежний опубликованный результат. Для исправления следует уменьшить чанки или пересмотреть разбиение длинного абзаца/секции. Матрицы проверяются на форму, конечность значений, отсутствие нулевых векторов и нормализацию.
-
-Результаты организованы раздельно:
-
-```text
-data/embeddings/bge_m3/
-  run_report.json
-  fixed_size/chars_800/
-    manifest.json
-    snapshots/<snapshot_id>/
-      vectors.npy
-      chunks.jsonl
-      manifest.json
-  overlap/chars_800_overlap_150/...
-  paragraphs/natural/...
-  sections/natural/...
-```
-
-`manifest.json` указывает на опубликованный снимок и содержит контрольные суммы файлов, модель/revision, настройки encoder, версии библиотек, хеш входного файла и размерность. Строка `vectors[i]` соответствует `chunks[i]`; в чанки добавлены `embedding_row` и `embedding_text_hash`, остальные метаданные и источники сохранены.
-
-Сначала снимок записывается полностью, затем атомарно переключается manifest. При ошибке записи предыдущий снимок остаётся доступен. Старые снимки не удаляются автоматически. При индексации используется проверяющий загрузчик:
-
-```python
-from src.common.paths import project_path
-from src.embeddings.storage import load_embeddings
-
-vectors, chunks, manifest = load_embeddings(
-    project_path("data/embeddings/bge_m3/fixed_size/chars_800")
-)
-```
-
-Кеш зависит от точного `embedding_text`, модели, commit весов, нормализации, лимита токенов и версий ML-библиотек. Изменение только источников/метаданных обновляет снимок без пересчёта неизменных текстов. Одинаковые тексты между способами chunking используют один кешированный вектор. Повреждённые элементы кеша пересчитываются. Изменение batch size не меняет векторное пространство и не сбрасывает кеш.
-
-В `run_report.json` записываются количества новых/кешированных векторов и ошибки по наборам. Вывод в консоль остаётся коротким: старт, загрузка модели один раз, редкий прогресс при долгой обработке, строка на набор и итог. Векторы и полный текст рецептов не печатаются.
-
-Для вопроса используется тот же encoder и конфигурация:
-
-```python
-from src.embeddings.bge_encoder import BGEEncoder
-from src.embeddings.config import load_config
-
-encoder = BGEEncoder(load_config())
-query_vector = encoder.encode_query("Что приготовить из курицы в мультиварке?")
-scores = vectors @ query_vector  # cosine similarity при включённой нормализации
-best = scores.argsort()[::-1][:5]
-```
-
-Перед сравнением запроса с сохранённой матрицей необходимо убедиться, что модель, revision и настройки кодирования совпадают с `manifest["model"]`. На текущих наборах ожидаются формы `(60, 1024)`, `(62, 1024)`, `(70, 1024)` и `(65, 1024)`. Метрики качества поиска будут добавлены на следующем этапе.
-
-## Qdrant и проверочный запрос
-
-Основная логика находится в `src/vectorstore/`. Клиент и сервер зафиксированы на версии `1.19.1`. Серверный режим использует Docker Desktop с Linux containers. Установка зависимостей и запуск базы из корня проекта:
+Существующие `LANGFUSE_*` из `.env` используются только в полном RAG-режиме. `LANGFUSE_ENABLED=true` включает трассировку, `LANGFUSE_CAPTURE_CONTENT=true` дополнительно разрешает передачу текстов. После изменения настроек пересоздайте Assistant:
 
 ```powershell
-.\venv\Scripts\python.exe -m pip install -r requirements-vectorstore.txt
-docker compose up -d qdrant
+docker compose -f compose.yaml -f compose.rag.yaml up -d --force-recreate assistant
 ```
 
-Qdrant доступен по `http://localhost:6333`, коллекции можно посмотреть в [dashboard](http://localhost:6333/dashboard). Данные сохраняются в именованном Docker volume `lab1_qdrant_storage`. `docker compose stop qdrant` останавливает базу с сохранением данных, `docker compose up -d qdrant` запускает её снова.
+Трасса содержит векторизацию вопроса, поиск, фильтры, reranking, генерацию и проверку источников. После ответа в чате появляется ссылка на трассу. Это наблюдение за обработкой, а не автоматическая гарантия правильности.
 
-Загрузить все уже готовые embeddings, без повторного сбора и загрузки BGE-M3:
-
-```powershell
-.\venv\Scripts\python.exe -m src.vectorstore.run_indexing --method all
-```
-
-Один вариант или конкретный каталог:
-
-```powershell
-.\venv\Scripts\python.exe -m src.vectorstore.run_indexing --method overlap
-.\venv\Scripts\python.exe -m src.vectorstore.run_indexing --input data/embeddings/bge_m3/fixed_size/chars_800
-```
-
-Работают прямой запуск `python src/vectorstore/run_indexing.py` и `python run_indexing.py` из `src/vectorstore/`. `--input` можно повторять. `--rebuild` принудительно загружает новую версию неизменившегося набора.
-
-В обычном pipeline Qdrant следует за embeddings и получает только результаты текущего запуска. При ошибках embeddings индексация пропускается, итоговый код остаётся ненулевым. Дополнительные режимы:
-
-```powershell
-# Только загрузка готовых векторов
-.\venv\Scripts\python.exe -m src.run_pipeline --index-only
-
-# Векторизация готовых чанков и загрузка результатов в Qdrant
-.\venv\Scripts\python.exe -m src.run_pipeline --embeddings-only
-
-# Завершить на embeddings, не подключаясь к Qdrant
-.\venv\Scripts\python.exe -m src.run_pipeline --skip-vectorstore
-```
-
-Настройки находятся в `config/qdrant.yaml`: режим, адрес, таймаут, префикс коллекций, пакет загрузки и каталоги результатов. Если сервер требует ключ, задайте его в переменной окружения `QDRANT_API_KEY`. CLI pipeline принимает `--vectorstore-config`, `--index-method`, `--index-input`, `--reindex`, `--vectorstore-local`.
-
-Каждый набор `(стратегия, параметры)` получает собственный alias, например `lab1_recipes_bge_m3__overlap__chars_800_overlap_150`. Alias указывает на физическую коллекцию со снимком набора. Векторы имеют размерность 1024 и метрику Cosine. В payload хранятся исходные поля чанка, включая `content`, `title`, `document_id`, `sources`, позиции и разделы, а также fingerprint модели. ID точки — детерминированный UUID из alias и `chunk_id`.
-
-Перед загрузкой `load_embeddings()` проверяет снимок, хеши и порядок строк. Индексация дополнительно проверяет модель, текст и параметры чанков. Новый набор загружается пакетами с `wait=True` в отдельную коллекцию; после проверки количества записей alias переключается одним запросом. Затем удаляется предыдущая коллекция, если на неё больше не ссылаются aliases. Так исчезают удалённые чанки и не накапливаются дубли. Ошибка до переключения сохраняет прежний набор. Повторный запуск с теми же хешами и количеством записей пропускает загрузку. Индексацию одного варианта запускайте в одном процессе.
-
-`data/vectorstore/index_report.json` содержит результаты и ошибки последнего запуска; `index_manifest.json` — успешно обработанные наборы этого запуска. Это отчёты, а не каталог всех коллекций сервера: поиск проверяет metadata самой коллекции. Изменение модели, revision или настроек кодирования требует новых embeddings и индексации.
-
-Для тестового запроса запустите готовый файл:
-
-```powershell
-.\venv\Scripts\python.exe -m src.vectorstore.test_query
-```
-
-По умолчанию вопрос: «Как приготовить курицу с овощами?», стратегия `fixed_size`, размер 800 символов, Top-K = 3. Свой вопрос и другой набор:
-
-```powershell
-.\venv\Scripts\python.exe -m src.vectorstore.test_query --query "Как приготовить морковь?" --method overlap --top-k 5
-.\venv\Scripts\python.exe -m src.vectorstore.test_query --query "Сколько запекать овощи?" --method sections --top-k 3
-```
-
-Прямой запуск из `src/vectorstore/`: `python test_query.py`. Дополнительные параметры: `--chunk-size`, `--chunk-overlap`, `--score-threshold`, `--document-id`, `--source-type`, `--embeddings-config`, `--local-files-only`. Параметры chunking выбирают уже загруженный набор и не изменяют его.
-
-Запрос кодируется тем же BGE-M3. До загрузки модели проверяются наличие коллекции, размерность, Cosine и полный fingerprint кодирования. Консоль показывает время запроса, число результатов, score, короткий источник и превью максимум трёх фрагментов. Полный вопрос, тексты, метаданные, фактическая коллекция и времена сохраняются в `data/vectorstore/query_result.json` (файл заменяется каждым успешным запросом). Если результатов нет, это явно выводится и сохраняется пустой список. Ошибка даёт код 1 и подробности в `logs/pipeline.log`; предыдущий успешный JSON при ошибке остаётся, проверяйте его `generated_at`. Score — мера сходства, не вероятность правильности. Этот тестовый скрипт возвращает найденный контент; генерация ответа выполняется через `src.generation.run_generation`.
-
-Без Docker можно явно выбрать встроенный Qdrant с сохранением в `data/qdrant/`:
-
-```powershell
-.\venv\Scripts\python.exe -m src.vectorstore.run_indexing --config config/qdrant.local.yaml
-.\venv\Scripts\python.exe -m src.vectorstore.test_query --config config/qdrant.local.yaml
-.\venv\Scripts\python.exe -m src.run_pipeline --index-only --vectorstore-config config/qdrant.local.yaml
-```
-
-Этот режим также доступен через `--local` у отдельных скриптов. У локальной БД нет dashboard, она блокируется на время работы одного клиента. Серверная и локальная базы независимы; автоматического переключения при недоступности Docker нет.
-
-Официальные материалы: [запуск Qdrant](https://qdrant.tech/documentation/quickstart/), [Python-клиент](https://github.com/qdrant/qdrant-client), [API aliases](https://api.qdrant.tech/api-reference/aliases/update-aliases).
-
-## Поиск, reranker и фильтры — этапы 9–11
-
-Установка: `python -m pip install -r requirements-retrieval.txt`. Новых Python-библиотек сверх embeddings/Qdrant не требуется. Reranker при первом использовании скачивает примерно 0.5 ГБ в `models/huggingface/`; на текущей машине веса уже загружены.
-
-Поиск из готовой базы с подготовкой контекста:
-
-```powershell
-.\venv\Scripts\python.exe -m src.retriever.run_retrieval --query "При какой температуре и сколько запекать куриные биточки с овощами?" --local-files-only
-.\venv\Scripts\python.exe -m src.run_pipeline --retrieval-only --query "Как приготовить курицу с овощами?" --embedding-local-files-only
-```
-
-Полная подготовка и затем контекст без генерации (ответ Qwen включается, если убрать `--skip-generation`):
-
-```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline --chunking-method overlap --query "Как приготовить морковь?" --skip-generation
-```
-
-При выборе одного способа через меню поиск получает фактически выбранные метод и параметры. При подготовке всех способов используется профиль из `config/retrieval.yaml` или явный `--retrieval-method`.
-
-Сравнение без reranker и с ограничениями:
-
-```powershell
-.\venv\Scripts\python.exe -m src.retriever.run_retrieval --query "Как приготовить курицу?" --method overlap --candidate-k 20 --context-k 5
-.\venv\Scripts\python.exe -m src.retriever.run_retrieval --query "Как приготовить курицу?" --no-rerank
-.\venv\Scripts\python.exe -m src.retriever.run_retrieval --query "Как приготовить морковь?" --source-type web --similarity-threshold 0.5
-```
-
-`candidate-k` — размер первоначальной выдачи, `context-k` — максимум фрагментов после reranker и фильтров. Есть повторяемые `--source-type`/`--document-id`, `--chunk-size`, `--chunk-overlap`, `--local`, пути к конфигурациям. Работает прямой запуск `python run_retrieval.py` из `src/retriever/` и `python run_pipeline.py --retrieval-only ...` из `src/`.
-
-`config/retrieval.yaml` задаёт:
-
-- `exact_search`: точный поиск для сравнения небольшого корпуса. На сервере можно выбрать ANN; локальный Qdrant всегда выполняет полный перебор.
-- `similarity_threshold`: порог Cosine до reranker. Начальные 0.3 — отправная точка для dev-эксперимента, не универсальная оценка релевантности.
-- `min_content_chars`, `deduplicate`: удаление коротких чанков, повторных ID и одинакового нормализованного текста в рамках одного рецепта. Происхождение дублей сохраняется, разные рецепты не склеиваются.
-- `source_types`, `document_ids`: ограничения по метаданным, передаваемые также в Qdrant.
-- `max_documents`, `max_chunks_per_document`: ограничения разнообразия контекста.
-- `max_context_chars`: бюджет контекста с заголовками и источниками. Непоместившийся чанк пропускается целиком, оставшиеся кандидаты продолжают рассматриваться.
-- `rerank_threshold`: необязательный порог сырого logit CrossEncoder. Это отдельная шкала, не Cosine и не вероятность; отрицательные значения допустимы.
-
-Reranker — [cross-encoder/mmarco-mMiniLMv2-L12-H384-v1](https://huggingface.co/cross-encoder/mmarco-mMiniLMv2-L12-H384-v1), multilingual MiniLM для пар «вопрос — текст», revision `1427fd652930e4ba29e8149678df786c240d8825`. Выбран как сравнительно компактный CPU-вариант. Параметры в `config/reranking.yaml`. Длинные фрагменты оцениваются перекрывающимися токенными окнами; оценка чанка равна максимальному logit окна. Хвост не обрезается молча. Слишком длинный вопрос отклоняется явно. Исходный `score` остаётся Cosine, `rerank_score` хранится отдельно.
-
-Выход: `data/retrieval/retrieval_result.json` (вопрос, настройки, коллекция, кандидаты, порядок после reranker, выбранные чанки, причины отсева, времена, полный контекст) и `context.txt` для просмотра. JSON — основной артефакт. `context_ready` означает наличие выбранных фрагментов, `empty_context` — пустой результат. Это ещё не проверка фактической достаточности и не ответ LLM: похожий рецепт может пройти порог, даже если конкретного факта в нём нет.
-
-## Эксперименты до генерации ответа
-
-`experiments/retrieval/questions.json` содержит 35 вопросов: 30 положительных, включая 5 по нескольким рецептам, и 5 без ответа. Эталон — конкретные цитаты, ID документа, хеш содержимого и позиции символов. Разметка небольшая и ограничена этими цитатами; альтернативные ответы могут быть не перечислены. Dev и test отмечены явно: конфигурации выбирайте по dev, контрольные числа смотрите на test.
-
-```powershell
-# Полное сравнение всех четырёх способов
-.\venv\Scripts\python.exe -m src.evaluation.run_experiments --local-files-only
-
-# Через pipeline
-.\venv\Scripts\python.exe -m src.run_pipeline --evaluate-only --embedding-local-files-only
-
-# Выбранные способы или baseline без reranker
-.\venv\Scripts\python.exe -m src.evaluation.run_experiments --methods fixed_size overlap --local-files-only
-.\venv\Scripts\python.exe -m src.evaluation.run_experiments --no-rerank --local-files-only
-```
-
-`config/evaluation.yaml` задаёт K = 3/5/10/20, reranker с/без, пороги Cosine 0/0.3/0.5/0.65, прогрев и 5 повторов поиска. Для качества извлекается один Top-20, меньшие K оцениваются на префиксах. Reranker получает те же 20 кандидатов, затем его порядок ограничивается K. Фильтры сравниваются при `context_k=5`.
-
-Вектор вопроса вычисляется один раз на все стратегии. Время измеряется отдельными запросами с каждым K в перемешанном порядке, одним клиентом, прогретой БД и готовым вектором. Тайминг reranker исключает загрузку и первый прогрев модели; это время обработки 20 кандидатов, одинаковое для строк с разными K после reranker. В этих retrieval-экспериментах размер контекста измеряется в символах. Этап генерации отдельно учитывает бюджет токенов Qwen и сохраняет фактические счётчики Ollama.
-
-Перед запуском проверяются хеши корпуса, цитаты, offsets и коллекции. При изменении корпуса разметку нужно пересмотреть, а устаревшие чанки, embeddings и коллекции обновить. Иначе программа завершится с ошибкой. Физические коллекции и fingerprint BGE-M3 фиксируются в отчёте.
-
-Для каждого запуска создаётся `data/evaluation/<UTC-время>_<ID>/`:
-
-```text
-report.md          Методика и таблицы dev/test
-summary.csv        Метрики и времена по all/dev/test
-report.json        Настройки, снимки коллекций, хеш набора, ошибки и сводка
-per_query.jsonl    Результаты каждого вопроса/режима/K/порога
-qrels.json         Соответствие цитат реальным chunk_id каждой стратегии
-```
-
-`data/evaluation/latest.json` указывает на последний запуск и число ошибок. Релевантный чанк пересекается с отмеченной цитатой. Precision@K, Recall@K, HitRate, MRR@K и nDCG@K усредняются по положительным вопросам. Precision делится на заданное K даже при неполной выдаче. Для сравнения chunking используйте также `evidence_coverage` — долю цитат, полностью покрытых объединением найденных интервалов, и `all_evidence` — долю вопросов с покрытием всех цитат. Для составного вопроса одного попадания недостаточно.
-
-Отрицательные вопросы исключаются из positive-метрик; отдельно считается доля пустых выдач (`empty_rate`). Отказы самой RAG проверяются отдельной командой `src.evaluation.check_grounding`, описанной ниже. Score не является метрикой качества: релевантность определяется эталоном. При ошибках отчёт помечается неполным и CLI возвращает ненулевой код. Выводы по маленькой выборке не переносятся на другие корпуса без проверки.
-
-Проведён полный [прогон 24.10.2026](data/evaluation/20261024T075630_b5a64873/report.md): 35 вопросов, четыре стратегии, 1 680 строк сравнения, ошибок нет. На 15 положительных test-вопросах Recall@5 для fixed-size изменился с 1.000 до 0.900 при добавлении MiniLM, а для секций — с 0.967 до 1.000. Это показывает зависимость эффекта reranker от разбиения; одинакового улучшения для всех профилей нет. Числа и методика доступны в отчёте, полные данные — рядом в CSV/JSONL.
-
-Мастер-сброс автоматически очищает `data/retrieval/`, `data/evaluation/` и кеши моделей в `models/`. Исходная разметка `experiments/retrieval/questions.json` сохраняется. После изменения рецептов её соответствие корпусу нужно проверить заново.
-
-## Генерация ответа Qwen3.5 — этап 12
-
-Выбрана `Qwen3.5-4B`, локальная сборка Ollama `qwen3.5:4b` с квантованием Q4_K_M. Ollama работает отдельно от Python: веса LLM не загружаются через Transformers. В Python используется только закреплённый токенизатор `Qwen/Qwen3.5-4B`. Модель не требует API-ключа. Описание: [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B), [сборка Ollama](https://ollama.com/library/qwen3.5:4b), [API chat](https://docs.ollama.com/api/chat).
-
-На текущем ноутбуке предлагается CPU, четыре потока и контекст 8192 токена. В compose закреплена Ollama 0.40.10, один одновременный запрос и лимит контейнера 6 ГБ RAM. Профиль `llm` позволяет запускать Qdrant отдельно. Первая загрузка требует интернета и нескольких ГБ свободного места для Docker-образа и весов. Настольную Ollama и `winget` устанавливать не требуется.
-
-Первичная подготовка из корня проекта при запущенном Docker Desktop:
-
-```powershell
-.\venv\Scripts\python.exe -m pip install -r requirements-generation.txt
-docker compose --profile llm up -d ollama
-.\venv\Scripts\python.exe -m src.generation.prepare_model
-```
-
-Подготовка явно скачивает модель через `/api/pull`, кеширует токенизатор и сохраняет `data/generation/model_manifest.json` с digest модели, квантованием, версией Ollama и ревизией токенизатора. Сообщение о прогрессе появляется не чаще раза в 30 секунд. Проверить готовность без скачивания:
-
-```powershell
-.\venv\Scripts\python.exe -m src.generation.prepare_model --check-only
-```
-
-Получить ответ из уже проиндексированной базы:
-
-```powershell
-docker compose --profile llm up -d qdrant ollama
-.\venv\Scripts\python.exe -m src.generation.run_generation --query "При какой температуре и сколько запекать куриные биточки с овощами?" --local-files-only
-```
-
-Та же операция через мастер-скрипт без повторной подготовки корпуса:
-
-```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline --generation-only --query "Как приготовить куриные биточки с овощами?" --embedding-local-files-only
-```
-
-Из папки `src` в активированном venv: `python run_pipeline.py --generation-only --query "Как приготовить куриные биточки с овощами?"`. Обычный pipeline с `--query` теперь после поиска вызывает генерацию. `--retrieval-only` и `--skip-generation` сохраняют режим подготовки только контекста.
-
-Сформировать ответ по уже сохранённому результату поиска, без Qdrant, BGE-M3 и reranker:
-
-```powershell
-.\venv\Scripts\python.exe -m src.generation.run_generation --retrieval-input data/retrieval/retrieval_result.json --local-files-only
-```
-
-Вопрос берётся из JSON. Если дополнительно передать `--query`, он должен совпадать с сохранённым. Для свежего поиска доступны `--method`, `--chunk-size`, `--chunk-overlap`, `--candidate-k`, `--context-k`, `--no-rerank`, `--local` и пути конфигураций. `--local-files-only` запрещает загрузку Hugging Face моделей/токенизатора; при обычном вопросе Ollama никогда автоматически не скачивает веса.
-
-Настройки находятся в `config/generation.yaml`: имя и адрес модели, `num_ctx`, `num_predict`, потоки, sampling, `seed`, таймаут, токенизатор, каталог результатов. `top_k` здесь управляет выбором следующего токена LLM; число найденных фрагментов задаётся отдельно через `candidate_k` и `context_k`. `think: false` отключает рассуждения. Выбрана `temperature: 0.2` для начального эксперимента с ответами по источникам; это настройка проекта, которую ещё нужно оценить. `keep_alive: 0` выгружает LLM после ответа для освобождения RAM. Вызов API сохраняет фактический digest; для повторяемого сравнения можно записать его в `expected_digest`, после чего изменение весов станет ошибкой.
-
-Модель получает `system` с правилами и `user` с вопросом и пронумерованными фрагментами. Полный текст чанков сохраняется. Бюджет считается токенизатором Qwen для сообщений с chat template, резервирует место для ответа и 512 токенов на различия шаблонов Ollama/HF и служебную схему. Если целый фрагмент не помещается, он пропускается и его ID записывается в отчёт; оставшиеся номера назначаются заново. Запрос передаёт `truncate: false`, `shift: false`, чтобы переполнение не превращалось в незаметное обрезание текста. В отчёте есть оценка HF и фактический `prompt_eval_count` Ollama.
-
-При пустой выдаче приложение сообщает о нехватке данных без обращения к LLM. При непустой выдаче действуют проверки пункта 13, описанные ниже. Ответ имеет структурированный JSON-формат; программа проверяет завершённость и подтверждения. Отказ с посторонними ссылками или общими советами заменяется сообщением приложения. Ошибочные номера ссылок положительного кандидата могут быть исправлены только после подтверждения содержания по реальным источникам. Обрезанный ответ, ошибка сервера и нарушение JSON-формата дают код 1; подробности сохраняются в `logs/pipeline.log`.
-
-Каждый запуск создаёт отдельный каталог `data/generation/<UTC-время>_<ID>/`:
-
-```text
-answer.md     Ответ и использованные источники с chunk_id
-report.json   Вопрос, retrieval, полный prompt, модель/digest, ответ, источники и времена
-```
-
-`data/generation/latest.json` указывает на последний запуск и его статус: `answered`, `insufficient_context` или `error`. При ошибке создаётся отчёт без `answer.md`; прежние успешные результаты сохраняются в своих каталогах. В консоли выводятся короткие логи, ответ и краткие имена использованных источников, без полных URL. В отчёте сохраняются токены входа/выхода, длительность загрузки, генерации и скорость вывода, если их вернула Ollama. Эти данные подготавливают сравнение качества/скорости генерации; существующий `--evaluate-only` пока оценивает только retrieval.
-
-Веса Ollama хранятся в `models/ollama/` внутри проекта. Мастер-сброс проверяет принадлежность compose-контейнера, останавливает его и затем очищает веса и ответы. `--dry-run` только читает состояние Docker и файлы, не останавливает сервис. Для повторного запуска после сброса выполните `docker compose --profile llm up -d ollama` и `prepare_model`. Если используете собственную Ollama через другой `base_url`, её внешнее хранилище остаётся под вашим управлением.
-
-## Полный сброс системы
-
-Мастер-скрипт возвращает данные системы в исходное состояние. Запуск из корня проекта:
-
-```powershell
-.\venv\Scripts\python.exe -m src.clear_my_system
-```
-
-Также поддерживаются `python src/clear_my_system.py` из корня и `python clear_my_system.py` из `src/`.
-
-Скрипт сначала удаляет коллекции и aliases Qdrant этого проекта через API. Проверяются префикс и служебная metadata владельца; чужие коллекции не затрагиваются. При недоступности сервера подготовка сброса завершается ошибкой до удаления файлов. При ошибке удаления коллекций локальные результаты сохраняются для повторной попытки. Затем скрипт удаляет всё содержимое `data/`, кроме `data/input_docs/`: raw, преобразованные DOCX, обработанный корпус, чанки, векторы, кеши, отчёты и результаты новых этапов. Очищает `models/` со скачанными весами, старые логи в `logs/`, сбрасывает `registry.json` в `{}`. Текущий `logs/pipeline.log` очищается и продолжает хранить сообщения самого сброса. После этого граббер снова обработает исходники, а BGE-M3 потребуется скачать заново. Код, конфигурации, виртуальное окружение, Git и `Word_Raports/` сохраняются.
-
-Предпросмотр без удаления данных:
-
-```powershell
-.\venv\Scripts\python.exe -m src.clear_my_system --dry-run
-```
-
-Предпросмотр читает список коллекций и их количество записей, выводит счётчики и обычные логи, но не запускает обработчики сброса хранилищ. Все пути проверяются до первого удаления; переходы по ссылкам и junction запрещены. Symlink внутри результатов удаляются как ссылки, их цели не затрагиваются. Скрипт запускайте отдельно от pipeline, embeddings и запросов к БД. При ошибках возвращается ненулевой код; уже удалённые файлы не восстанавливаются. После очистки запускайте обычный `python -m src.run_pipeline`.
-
-Для встроенной БД или изменённого сервера передайте тот же конфиг, который использовали при индексации:
-
-```powershell
-.\venv\Scripts\python.exe -m src.clear_my_system --vectorstore-config config/qdrant.local.yaml --dry-run
-```
-
-Встроенная БД сбрасывается удалением её файлов вместе с `data/`, без открытия клиента даже в предпросмотре. Удаление через серверный API не требует удаления всего Docker volume. Другие профили/серверы сбрасываются отдельным запуском с соответствующим конфигом.
-
-Для расширения сброса есть единый список `RESET_HANDLERS` в `src/clear_my_system.py`. Результаты внутри `data/` уже учитываются автоматически. Для нового каталога вне `data/` добавьте фабрику через `prepare_directory(root, "имя_каталога")`. Для БД фабрика должна вернуть `ResetStep("имя_БД", records=число_записей, reset=функция_сброса)`: подготовка только читает и проверяет состояние, а функция сброса удаляет записи и закрывает соединение. При `--dry-run` она не вызывается. Подключение новых хранилищ сопровождайте проверкой сохранности `input_docs` и предпросмотра.
-
-## Форматы и результаты
-
-```text
-src/common/                 Общие форматы, пути, атомарная запись, логирование
-src/grabber/                Web, DOC-карточки, DOCX с заголовками/таблицами/карточками
-src/preprocessing/          Нормализация, разделы, дедупликация, отчёт
-src/chinking/               Четыре стратегии разбиения и меню выбора
-src/embeddings/             BGE-M3, кеш, публикация и проверка матриц
-src/vectorstore/            Qdrant, индексация, переключение alias, тестовый запрос
-src/retriever/              Поиск кандидатов, фильтры и готовый контекст
-src/reranking/              Мультиязычный CrossEncoder и токенные окна
-src/evaluation/             Разметка, метрики и воспроизводимые эксперименты
-src/generation/             Qwen3.5 через Ollama, prompt, бюджет токенов, ответ и источники
-data/raw/{doc,docx,web}/    Исходный извлечённый TXT и полный JSON документа
-registry.json               Актуальные документы и пути к их JSON
-data/processed/documents.jsonl   Очищенный корпус: один JSON на строку
-data/processed/report.json       Счётчики, замечания качества и отклонения
-data/chunked/                    Чанки и отчёты по способам и параметрам
-data/embeddings/                 Векторы, снимки, метаданные и отчёты BGE-M3
-data/vectorstore/                Отчёт индексации и полный результат последнего запроса
-data/retrieval/                  Контекст с источниками, кандидаты, причины отсева
-data/evaluation/                 Отдельные прогоны экспериментов и сводки
-data/generation/                 Ответы, полные prompts, источники, модель и счётчики токенов
-logs/pipeline.log            Подробные логи всех этапов
-```
-
-Raw JSON имеет `schema_version`, `document_id`, `source_id`, `source`, `source_type`, `title`, `content`, `content_hash`, `fetched_at`, `updated_at`, `raw_path`, `extra_metadata`. Имя JSON включает хеш источника и версию содержимого. TXT остаётся удобной для просмотра последней копией; для новых записей preprocessing читает JSON и проверяет его хеш по реестру.
-
-`document_id` детерминированно получается из `source_id` и сохраняется при изменении текста. Для локальных рецептов `source_id` состоит из пути и названия; одинаковые названия различаются суффиксом. Переименование рецепта создаёт новый ID, прежняя запись исключается после успешного перечитывания файла. Перестановка нескольких одноимённых рецептов может изменить их привязку: постоянных ID в исходных карточках нет.
-
-При повторном успешном сборе `fetched_at` обновляется, а `updated_at` меняется при изменении содержимого. Время новых записей хранится в UTC с часовым поясом; при миграции старые даты сохраняются как есть.
-
-Старый реестр с TXT автоматически дополняется JSON и метаданными при preprocessing. Исходные TXT и даты сбора не переписываются. Если название веб-рецепта ранее не сохранялось, оно временно берётся из первой строки и помечается `title_inferred`; следующий успешный веб-сбор восстановит название из HTML.
-
-Preprocessing:
-
-- нормализует Unicode NFC, пробелы и переносы, удаляет невидимые символы и отдельные шаблонные строки;
-- сохраняет числа, дроби, единицы измерения, температуру, время и размер порций;
-- выделяет `description`, `ingredients`, `instructions`, `nutrition`, если их можно распознать;
-- формирует единый текст с названием и заголовками разделов;
-- отклоняет слишком короткий текст по `min_content_chars`;
-- объединяет точные дубли очищенного текста, сохраняя все источники в `sources`;
-- сохраняет `raw_content_hash`, хеш очищенного текста и `processing_version`.
-
-`quality_flags` и отчёт помогают найти отсутствующие разделы, неоднозначные пищевые данные, восстановленные названия и инструкции, сопоставленные по ключевым словам. Такие документы сохраняются с замечаниями, а не дополняются вымышленными сведениями. Одинаковый текст с разными формулировками или названиями не считается точным дублем.
-
-Повторный preprocessing с теми же данными даёт тот же корпус и не перезаписывает `documents.jsonl`. Отчёт формируется заново для каждого запуска. После повторного сбора даты получения в метаданных обновятся, даже если сам рецепт не изменился.
-
-Источником состава корпуса служит реестр: оставшиеся TXT/JSON вне него не индексируются. Записи исчезнувших/переименованных рецептов убираются только после успешного разбора соответствующего файла. Если файл или сайт недоступен, предыдущие документы остаются. Отключение источника в YAML останавливает его сбор, но само по себе не удаляет его данные из реестра. Старые версии raw-файлов автоматически не удаляются.
-
-Ошибочный документ пропускается с записью в отчёт, обработка остальных продолжается. Если из-за ошибок не удалось получить ни одного документа, предыдущий корпус сохраняется, а `published` в отчёте равен `false`. При частичных ошибках публикуется пригодная часть корпуса, CLI возвращает код 1.
-
-## Логирование
-
-Все текущие и будущие этапы используют `src.common.logging.get_logger(stage)`: компактный вывод в консоль, полные сообщения и traceback в `logs/pipeline.log`. Одна строка на источник, без полного URL и без сообщений на каждый рецепт. `проверить` — количество документов с замечаниями, а не число исключений.
-
-Пример формата:
-
-```text
-INFO  | сбор     | meat1.doc | документов: 6 | новых/обновлено: 0 | без изменений: 6 | проверить: 1
-WARN  | очистка  | meat1.doc | прочитано: 6 | в корпус: 6 | проверить: 1
-INFO  | очистка  | Готово | сохранено: 32 | без изменений: 32 | дублей: 0 | отклонено: 0 | ошибок: 0
-```
+История сообщений и токен входа находятся в памяти вкладки, без localStorage/cookies. Обновление/закрытие страницы очищает видимый чат. Серверные задания временно сохраняются в собственной БД Assistant для фонового выполнения: UI удаляет полученный результат; оставшиеся задания истекают через 30 минут и очищаются worker. Закрытие вкладки отправляет удаление по возможности, но этот запрос не гарантирован браузером. Трассы Langfuse имеют отдельное хранение и закрытием вкладки не удаляются. Предыдущие сообщения не добавляются к следующему вопросу.
 
 ## Проверки
 
-```powershell
-.\venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-Проверяются миграция старых данных, повторный запуск, метаданные, целостность хешей, удаление устаревших записей, сохранение происхождения дублей, таблицы/карточки DOCX, сохранность количеств и учёт ошибок известных веб-источников. Для chunking проверяются границы и покрытие текста, overlap, иерархия заголовков, происхождение чанков, повторяемость ID, разделение конфигураций, интерактивное меню и запуск pipeline из разных папок. Тесты работают с временными данными без обращения к внешним сервисам; HTTP-контракт проверяется на локальном тестовом сервере.
-
-Для embeddings проверяются соответствие строк и чанков, кеш между стратегиями, изменения текста/настроек, повреждения матриц и кеша, сохранность предыдущего снимка при сбое публикации, отказ при превышении токенов, нормализация и CLI без загрузки модели при готовом результате. В unit-тестах encoder заменяется детерминированной заглушкой только во временных каталогах; для реальной векторизации используется исключительно BGE-M3.
-
-Для генерации проверяются бюджет с реальным API токенизатора, HTTP-контракт Ollama на локальном тестовом сервере, ссылки и отказы, ошибки/обрезание ответа, публикация результатов, CLI из разных папок, передача контекста из pipeline и остановка только принадлежащего проекту контейнера при сбросе. Unit-тесты не скачивают LLM и не оценивают фактическое качество её ответов.
-
-## Недостаточная информация и проверка ответа — пункт 13
-
-Защита находится в `src/generation/grounding.py` и включена по умолчанию через `verify_grounding: true` в `config/generation.yaml`.
-
-1. Если поиск ничего не вернул или целые чанки не поместились в бюджет, приложение отвечает без вызова генерации.
-2. Если Qwen обозначила недостаточность контекста, её произвольный текст заменяется фиксированным сообщением: «В найденных источниках недостаточно данных для ответа на этот вопрос». Советы и ссылки из такого отказа пользователю не показываются.
-3. Положительный ответ проходит дополнительный запрос к Qwen: проверяющий оценивает, есть ли в контексте именно запрошенные сведения и подтверждаются ли все утверждения ответа. Он возвращает номера источников и диапазоны пронумерованных строк.
-4. Приложение проверяет границы диапазонов и само извлекает из исходных чанков точные цитаты. Проверяются числовые значения ответа; номера шагов и ссылок исключаются из проверки чисел. Итоговые источники выбираются по подтверждённым диапазонам, а не по произвольным номерам кандидата. Однозначно ошибочный номер исправляется, при неоднозначной нумерации приложение добавляет общий список подтверждённых ссылок. Исправления сохраняются в `grounding.citation_repair`. Пищевая ценность из источника с флагом `ambiguous_nutrition` не восстанавливается наугад.
-5. Если подтверждений нет, проверка отклоняет ответ или не помещается в свой бюджет, пользователь получает сообщение о недостатке данных. Ошибка API, обрезанный ответ проверяющего и неверный JSON остаются техническими ошибками с кодом 1.
-
-Из фрагментов с `ambiguous_nutrition` в контексте генерации и проверки исключаются неоднозначные разделы пищевой ценности. Состав и инструкции остаются доступны. Исходник не меняется: полный текст находится в `sources[].content` и результате retrieval, фактически переданный текст — в `sources[].context_content`, если такое поле есть. Полностью исключённые фрагменты и частично очищенные разделы перечисляются в `prompt.excluded_chunk_ids` и `prompt.nutrition_filtered_chunk_ids`.
-
-Например, найденный рецепт куриных биточков не подтверждает срок их хранения в холодильнике. Высокий Cosine score сам по себе не разрешает отвечать на этот вопрос. Отказ говорит об отсутствии подтверждения в выбранном контексте; он не утверждает, что был исчерпывающе проверен весь корпус.
-
-В `report.json` сохраняются исходный ответ модели, результат проверки `grounding`, её prompt, цитаты, причина отказа и время. Публикуемый текст хранится в `answer.md`. Неподтверждённый исходный текст может присутствовать в диагностическом JSON, но не выводится как ответ пользователю. Генерация и проверка измеряются отдельно: `stats.generation_seconds`, `stats.verification_seconds`; полное время — `stats.total_seconds`.
-
-Это консервативная защита, которая может отклонить правильный ответ. Проверяющий использует ту же Qwen, поэтому он не является независимым доказательством истинности. Дословные цитаты и проверка чисел тоже не гарантируют семантическую корректность каждой фразы, единицы измерения или привязки к блюду. Для окончательной оценки нужны размеченные примеры и экспертная проверка. Дополнительный проход увеличивает время ответа на CPU.
-
-Проверить поведение настоящей системы на двух положительных и пяти отрицательных вопросах:
+Для локальных тестов создайте отдельное окружение:
 
 ```powershell
-.\venv\Scripts\python.exe -m src.evaluation.check_grounding
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe tools/run_checks.py
+.\.venv\Scripts\python.exe tools/smoke.py
+.\.venv\Scripts\python.exe tools/verify_resilience.py
+# Только после готовности полного RAG:
+.\.venv\Scripts\python.exe tools/smoke.py --rag
 ```
 
-По умолчанию используется профиль `fixed_size` из `config/retrieval.yaml`. Для overlap или полного набора:
+Первая команда проверки запускает unit/API-тесты на изолированных SQLite-БД без RabbitMQ и моделей. `smoke.py` обращается к настоящим контейнерам через Gateway и проверяет PostgreSQL, REST и доставку событий. `verify_resilience.py` временно останавливает Shopping, сохраняет план, запускает сервис и проверяет обработку накопленного события. Выполняйте его вне пользовательской демонстрации. `--rag` дополнительно действительно вызывает BGE/Qdrant/Qwen; фиктивный текст вместо ответа не подставляется.
+
+Результаты проверок: `data/verification/*.json`; подробный журнал unit-тестов: `logs/unit-tests.log`. Актуальные проведённые проверки перечисляются в Word-отчёте; существование тестового сценария само по себе не означает, что он был выполнен.
+
+Пересоздать Word-отчёт с текущими результатами: `.\.venv\Scripts\python.exe tools/build_report.py`.
+
+## Сброс системы
 
 ```powershell
-.\venv\Scripts\python.exe -m src.evaluation.check_grounding --method overlap
-.\venv\Scripts\python.exe -m src.evaluation.check_grounding --all
-.\venv\Scripts\python.exe -m src.evaluation.check_grounding --ids q01 q34
+python -m src.clear_my_system --dry-run
+python -m src.clear_my_system
 ```
 
-Нужны готовая коллекция выбранного профиля и локальные кеши моделей. Скрипт не скачивает модели. Результаты: `data/evaluation/grounding/<запуск>/{report.md,report.json,per_query.jsonl}`, указатель — `data/evaluation/grounding/latest.json`. На каждый вопрос сохраняются эталон, ответ/отказ и путь к полному отчёту генерации. При прерывании остаются уже записанные строки `per_query.jsonl`; итогового отчёта может ещё не быть.
+Предпросмотр только читает состояние. Сброс останавливает проект `cooking-lab2`, удаляет его контейнеры/тома PostgreSQL, RabbitMQ, Qdrant и рабочие данные, а также зарегистрированные трассы Langfuse и локальные результаты `data/`. Аккаунты, планы и покупки удаляются. **`data/input_docs`, модели, `.env`, исходный seed, код, настройки и документы отчёта сохраняются.** При невозможности подтвердить удаление трасс Langfuse локальный реестр сохраняется для повторной попытки. Ресурсы `lab1` не затрагиваются.
 
-Метрики: `refusal_recall` — доля корректных отказов на отрицательных вопросах; `false_refusal_rate` — доля отказов на положительных; `unsafe_answers` — количество ответов на вопросы, отмеченные как не имеющие ответа. `answerability_accuracy` оценивает только выбор «ответить/отказать», а не истинность положительного ответа. Технические ошибки считаются отдельно и не превращаются в корректные отказы. CLI возвращает 1 при ошибках или неверных решениях в проверочном наборе. Использованный при разработке набор нельзя считать независимым тестом после настройки защиты на его результатах.
+После сброса повторите запуск: администратор и исходный каталог создадутся автоматически. Не запускайте старый сброс из `legacy_lab1` для управления lab2. При наличии соседней лабораторной №3 общий сброс также учитывает её Kubernetes namespace; сначала запустите её кластер и проверьте `--dry-run`. При отдельном клонировании PAD_Lab2 этого компонента нет и он пропускается.
 
-Реальный [прогон от 27.10.2026](data/evaluation/grounding/20261027T125322.231849Z_7d165b82/report.md) на Qwen3.5-4B с первой версией проверки: 7 вопросов, 2 положительных ответа, 5 корректных отказов, 0 ложных отказов, 0 технических ошибок. Все отрицательные вопросы имели непустую выбранную выдачу. Затем проверка доработана: появились диапазоны строк, исключение неоднозначных пищевых данных и формирование ссылок по проверенным подтверждениям (версия 4). Показатели раннего прогона не переносятся автоматически на новую версию и не являются оценкой всей генерации на 35 вопросах.
+## Границы текущего решения
 
-Текущая версия 4 проверена командой из памятки с профилем overlap: на вопрос «Как приготовить морковь?» получен полный [ответ с рецептом](data/generation/20261027T135956.241983Z_0f7abc5c/answer.md), подтверждённый точными цитатами из двух фрагментов. Неоднозначные пищевые данные исключены из переданного контекста, исходники сохранены. Время полного запроса на текущем CPU — около 384,6 с, включая поиск и дополнительный проход; это одиночный замер, не сравнительный benchmark.
-
-Также на текущей версии выполнена [проверка намеренно неподтверждённого кандидата](data/evaluation/grounding/challenges/20261027T140738.717370Z.json): проверяющий получил настоящий рецепт биточков и искусственное утверждение «хранить в холодильнике 3 дня». Он отклонил утверждение как не подтверждённое источниками; пользовательский текст заменён отказом. Этот контроль проверяет дополнительный защитный проход и не включается в метрики семи обычных вопросов. Полный повторный прогон текущей версии на всех 35 вопросах остаётся задачей оценки генерации.
-
-JSON-схемы ограничивают допустимые номера источников и размеры массивов; те же ограничения явно передаются модели текстом. Ограничения преобразования JSON Schema описаны в [документации llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/grammars/README.md#json-schemas--gbnf). Содержание ответов проверяется отдельно: корректный JSON сам по себе не доказывает опору на источники.
-
-Мастер-сброс автоматически удаляет результаты проверки внутри `data/`. Исходная разметка `experiments/retrieval/questions.json` и настройки сохраняются. В `revision_history` разметки зафиксировано обновление хеша/позиций цитаты q30 от 27.10.2026: после обновления веб-рецепта сама цитата осталась дословной и уникальной; прежняя привязка сохранена.
-
-<a id="requirements-audit"></a>
-
-## Аудит ТЗ: что выполнено и что ещё требуется
-
-Сверка с `Word_Raports/Tasks.docx` от 27.10.2026. «Реализовано» означает наличие кода и проверок; сравнение настроек считается проведённым только при наличии результатов запуска.
-
-| Пункты | Состояние |
-| --- | --- |
-| 1–3. Предметная область и архитектура | Кулинарные рецепты; полный путь от источников до ответа и источников реализован. Корпус содержит 32 документа. |
-| 4. Автоматический grabber | Есть повторяемый сбор Web и извлечение DOC/DOCX, реестр изменений, обработка ошибок и сохранение происхождения. Web загружается программой по настройкам источников. |
-| 5. Preprocessing и metadata | Очистка, нормализация, разделы, дедупликация, стабильные ID, хеши и исходные тексты сохраняются. |
-| 6. Chunking | Есть четыре стратегии; в текущих наборах 60/62/70/65 чанков. Сравнение стратегий выполняется retrieval-экспериментом. Отдельное сравнение размеров/overlap ещё требуется по п. 14. |
-| 7. Embeddings | Используется BGE-M3, dense 1024, единый encoder вопросов/чанков и закреплённая ревизия. Сравнения с другой embedding-моделью нет. |
-| 8. Vector Database | Qdrant: хранение, коллекции/aliases, Cosine, фильтры, проверка fingerprint, повторная индексация и сброс. |
-| 9. Retriever | Реализован; есть сравнение K = 3/5/10/20. |
-| 10. Reranker | Мультиязычный MiniLM; есть сравнение dense и dense + reranker. Эффект зависит от стратегии разбиения. |
-| 11. Filters | Пороги, metadata, длина, дубли, ограничения документов/чанков и бюджета; есть сравнение порогов. |
-| 12. LLM | Локальная Qwen3.5-4B получает system prompt, вопрос и выбранный контекст; результат сохраняется с источниками. |
-| 13. Недостаточная информация | Реализованы отказ, проверка подтверждающих цитат/чисел и отдельный проверочный запуск. Ограничения защиты описаны выше. |
-| 14. Исследования | Частично: подробно перечислены ниже. Наличие переключателя режима не заменяет эксперимент. |
-| 15. Evaluation | Есть 35 размеченных вопросов: 30 положительных, включая 5 составных, и 5 отрицательных; есть dev/test. Retrieval оценивается на всём наборе. Полная оценка содержимого всех сгенерированных ответов ещё не выполнена. |
-| 16. Метрики | Реализованы Precision, Recall, Hit Rate, MRR, nDCG, покрытие цитат, времена и метрики отказов. Faithfulness/Answer Relevancy и экспертная оценка содержания пока отсутствуют. ТЗ допускает выбор метрик, не требует все перечисленные. |
-| 17. Состав репозитория | Есть исходники, настройки, зависимости, тесты, разметка, результаты и README с архитектурой/запуском. Имена `config/`, `retriever/`, `chinking/` отличаются от примера ТЗ, что допускается документом; ответственность модулей описана в README. |
-| 18. Критерии оценивания | Это веса оценки, а не отдельные функции. Полноту исследовательской части и качество ответов нельзя подтвердить одними unit-тестами. |
-
-Текущая архитектура:
-
-```text
-Web / DOC / DOCX → raw → preprocessing → chunking → BGE-M3 → Qdrant
-Вопрос → BGE-M3 → Top-K → MiniLM → фильтры → контекст → Qwen → проверка → ответ + источники
-```
-
-BGE-M3 используется как общий мультиязычный encoder для русскоязычных вопросов и рецептов; нормализованные dense-векторы подходят выбранному поиску Cosine. Qdrant выбран для персистентных коллекций, metadata-фильтров и переключения версии через alias; база работает отдельно от Python. Qwen3.5-4B выбрана для локального запуска в квантовании без облачного ключа. Это обоснование архитектуры; экспериментальное превосходство этих моделей/БД над альтернативами не установлено.
-
-### Проверка пункта 14 по каждому эксперименту
-
-| Компонент | Что действительно есть | Чего пока нет |
-| --- | --- | --- |
-| Chunking | Четыре стратегии и сравнение retrieval | Систематического сравнения, например, 400/800/1200 символов при прочих равных |
-| Overlap | Профиль 800/150 и настраиваемые параметры | Сравнения нескольких значений overlap при одном размере |
-| Embeddings | Одна BGE-M3 | Второй модели, отдельной индексации и количественного сравнения |
-| Retriever | K = 3/5/10/20, метрики и времена | Существенных пробелов в самом сравнении K нет |
-| Reranker | С/без MiniLM на одних кандидатах | Оценки влияния на конечные ответы LLM |
-| Filtering | Пороги 0/0.3/0.5/0.65 | Обоснованного выбора рабочего порога по dev для окончательной конфигурации |
-| LLM | Qwen3.5-4B, переключатель thinking и проверка отказов | Сравнения двух LLM или двух режимов на одинаковых вопросах/контексте |
-| Prompt | Версия prompt фиксируется; текущие правила усилены | Сравнения минимум двух вариантов на одном наборе; последовательные исправления кода не считаются таким экспериментом |
-
-**Пункт 14 полностью не выполнен.** ТЗ разрешает обоснованную замену части экспериментов. Перед сдачей нужно либо провести недостающие сравнения, либо явно описать выбранное сокращение исследования и его основания. Рабочий профиль в памятке ниже выбран для повторяемого запуска, а не объявлен лучшим по всем метрикам.
-
-Оставшиеся задачи по всему документу:
-
-- Провести выбранные недостающие сравнения из таблицы, сохраняя одинаковые вопросы, корпус и остальные параметры.
-- Оценить положительные ответы на полном наборе по эталонам и цитатам: правильность, полнота, соответствие вопросу и отсутствие неподтверждённых фактов. Метрики отказов этого не измеряют.
-- Оформить выводы «решение → альтернатива → эксперимент → результат → выбор», выбрать настройки по dev и подтвердить их на независимом test-наборе. После настройки на текущих test-вопросах для независимой проверки потребуется новая разметка.
-- При обновлении корпуса повторять проверку разметки и эксперименты; исторические результаты от 24.10.2026 не характеризуют автоматически обновлённые документы и коллекции.
-- Проверить документы с `quality_flags`: например, у веб-рецепта моркови помечена неоднозначная пищевая ценность (`ambiguous_nutrition`). Проверка цитат подтверждает опору на текст, но не исправляет ошибки или неоднозначность самого источника.
-
-PDF/Markdown/API и веб-интерфейс не являются обязательными для выбранного набора рецептов: в ТЗ это примеры источников, интерфейс пользователя здесь — терминал. Отдельный Word-отчёт в списке результатов пункта 17 не требуется; при требованиях преподавателя вне этого документа его следует подготовить отдельно.
-
-<a id="quick-start"></a>
-
-## Памятка пользователя: что делает система и какие команды запускать
-
-Система собирает рецепты из настроенных сайтов и `data/input_docs/`, очищает их, разбивает на фрагменты, вычисляет BGE-M3 embeddings и сохраняет их в Qdrant. Для каждого вопроса она ищет фрагменты, переранжирует и фильтрует их, формирует ответ Qwen и проверяет подтверждения. На вопросы вне собранных материалов или без достаточных подтверждений выдаётся сообщение о недостатке данных. Это справочник по собранным рецептам; полнота всей кулинарной информации не предполагается.
-
-Все команды ниже выполняются **из корня `C:\univer\4_kurs\PAD\lab1` в PowerShell**. Активация venv не требуется, поскольку путь к Python указан полностью. Для `.doc` нужен LibreOffice; для базы и LLM — запущенный Docker Desktop. В `config/sources.yaml` перечисляются источники, пользовательские файлы помещаются в `data/input_docs/`.
-
-### Сразу задать вопрос, когда база уже подготовлена
-
-При первом запуске после включения компьютера поднимите сервисы:
-
-```powershell
-docker compose --profile llm up -d qdrant ollama
-```
-
-Затем для каждого вопроса достаточно **одной команды**, без повторного сбора и векторизации:
-
-```powershell
-.\venv\Scripts\python.exe -m src.run_pipeline --generation-only --retrieval-method overlap --query "Как приготовить морковь?" --embedding-local-files-only
-```
-
-Замените текст в кавычках своим вопросом. В этой памятке используется overlap 800/150. Такой профиль должен быть проиндексирован командами ниже. Для других размеров дополнительно передайте `--chunk-size` и `--chunk-overlap`; для другой стратегии поменяйте `--retrieval-method`. На CPU генерация и дополнительная проверка могут занимать несколько минут; консоль показывает этапы.
-
-Ответ и короткие источники выводятся в терминал. Полный результат записывается в `data/generation/<запуск>/answer.md`; точный путь печатается после ответа. Последний запуск указан в `data/generation/latest.json`, его статус нужно учитывать: `answered`, `insufficient_context` или `error`.
-
-### Первый запуск на новой машине или после полного сброса
-
-Если окружения ещё нет:
-
-```powershell
-python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements-generation.txt
-```
-
-Поднять сервисы, подготовить Qwen, затем одной командой собрать/обработать данные и ответить:
-
-```powershell
-docker compose --profile llm up -d qdrant ollama
-.\venv\Scripts\python.exe -m src.generation.prepare_model
-.\venv\Scripts\python.exe -m src.run_pipeline --chunking-method overlap --chunk-size 800 --chunk-overlap 150 --query "Как приготовить морковь?"
-```
-
-Первичная подготовка скачивает модели и Docker-образы и требует интернета. Если они уже скачаны, `prepare_model --check-only` проверяет готовность без загрузки. Если источники недоступны, CLI сообщает об ошибке; для сбора только локальных DOC/DOCX добавьте `--local-only`. В дальнейшем используйте `--generation-only` из предыдущего раздела.
-
-### Отдельные команды по этапам
-
-1. **Предпросмотр очистки**, без остановки сервисов и удаления данных:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.clear_my_system --dry-run
-   ```
-
-2. **Полная очистка системы.** Удаляет сгенерированные данные, коллекции проекта, отчёты, кеши и скачанные веса; останавливает Ollama проекта. `data/input_docs/`, код, настройки и исходная разметка сохраняются. После неё требуется подготовка моделей и повторный сбор. Запускайте отдельно от обработки и запросов.
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.clear_my_system
-   ```
-
-3. **Инициализация сбора / перечитывание источников** из `config/sources.yaml`:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.grabber.run_grabber
-   ```
-
-4. **Очистка и нормализация собранного корпуса**:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.preprocessing.run_preprocessing
-   ```
-
-5. **Чанкизация.** Для одного рабочего профиля или всех четырёх способов:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.chinking.run_chunking --method overlap --chunk-size 800 --chunk-overlap 150
-   .\venv\Scripts\python.exe -m src.chinking.run_chunking --method all
-   ```
-
-6. **Векторизация** всех существующих наборов чанков:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.embeddings.run_embeddings --method all
-   ```
-
-7. **Загрузка векторов в Qdrant**:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.vectorstore.run_indexing --method all
-   ```
-
-8. **Подготовка всех четырёх профилей на уже собранных данных**, без вопроса и интерактивного меню; нужна для полного retrieval-эксперимента. `--skip-grabber` сохраняет один и тот же исходный корпус для сравнения:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.run_pipeline --skip-grabber --chunking-method all
-   ```
-
-9. **Только поиск и контекст**, без Qwen:
-
-   ```powershell
-   .\venv\Scripts\python.exe -m src.run_pipeline --retrieval-only --retrieval-method overlap --query "Как приготовить морковь?" --embedding-local-files-only
-   ```
-
-10. **Генерация по уже сохранённому контексту**, без повторного поиска. Вопрос берётся из JSON:
-
-    ```powershell
-    .\venv\Scripts\python.exe -m src.generation.run_generation --retrieval-input data/retrieval/retrieval_result.json --local-files-only
-    ```
-
-11. **Метрики поиска**: четыре стратегии, K, reranker и пороги. Для полного запуска должны быть готовы все четыре коллекции; если подготовлен только overlap, используйте вторую команду:
-
-    ```powershell
-    .\venv\Scripts\python.exe -m src.evaluation.run_experiments --local-files-only
-    .\venv\Scripts\python.exe -m src.evaluation.run_experiments --methods overlap --local-files-only
-    ```
-
-12. **Проверка недостаточных данных** на семи контрольных вопросах или на всех 35:
-
-    ```powershell
-    .\venv\Scripts\python.exe -m src.evaluation.check_grounding --method overlap
-    .\venv\Scripts\python.exe -m src.evaluation.check_grounding --method overlap --all
-    ```
-
-13. **Автоматические тесты**, без скачивания LLM:
-
-    ```powershell
-    .\venv\Scripts\python.exe -m unittest discover -s tests -v
-    ```
-
-Необязательно запускать все отдельные команды: полный `run_pipeline` уже объединяет сбор, preprocessing, чанкизацию, embeddings и индексацию; при наличии `--query` добавляет ответ. После изменения текстов нужно повторить подготовку от preprocessing/сбора до индексации. После изменения только вопроса используется `--generation-only`.
-
-### Где смотреть ответы, метрики и ошибки
-
-| Что нужно | Где находится |
-| --- | --- |
-| Последний ответ/отказ | `data/generation/latest.json` → каталог → `answer.md` |
-| Prompt, исходный ответ модели, цитаты проверки, времена и модель | В том же каталоге `report.json`, поле `grounding` |
-| Метрики поиска: Precision/Recall/MRR/Hit Rate/nDCG | `data/evaluation/latest.json` → каталог → `report.md`, `summary.csv` |
-| Результаты каждого вопроса retrieval-эксперимента | В том же каталоге `per_query.jsonl`, привязки к цитатам — `qrels.json` |
-| Отказы, ложные отказы и ответы на отрицательные вопросы | `data/evaluation/grounding/latest.json` → каталог → `report.md`, `report.json`, `per_query.jsonl` |
-| Исходный набор вопросов и эталонные цитаты | `experiments/retrieval/questions.json` |
-| Выбранные фрагменты до генерации | `data/retrieval/context.txt`, `retrieval_result.json` |
-| Очистка корпуса, чанки, embeddings, индексация | `data/processed/report.json`, `data/chunked/**/report.json`, `data/embeddings/bge_m3/run_report.json`, `data/vectorstore/index_report.json` |
-| Полные причины ошибок и traceback | `logs/pipeline.log`; в терминале — краткая причина |
-
-Успешный ответ и корректный отказ завершаются кодом 0. Технические ошибки дают ненулевой код; при проверке отказов код 1 также означает несовпадение с ожидаемым решением. После очистки каталоги результатов появляются заново только при выполнении соответствующих этапов. Отчёт с ошибками нельзя считать завершённым успешным экспериментом.
+Это локальное учебное приложение: один экземпляр каждого сервиса и один worker Assistant, HTTP внутри закрытой Docker-сети, общий JWT-секрет доверенных сервисов. Нет TLS-терминации, refresh-токенов, немедленного отзыва уже выданного JWT, горизонтального масштабирования worker и промышленного развёртывания. JWT действует один час. Начальная схема создаётся при запуске; при последующих изменениях схемы потребуются миграции. Эти ограничения не скрываются за количеством контейнеров и описаны в отчёте.
